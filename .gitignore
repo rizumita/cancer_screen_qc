@@ -1,0 +1,17 @@
+# Local data & generated outputs (never commit public datasets or results)
+data/
+results/
+forum_drafts/
+
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# OS / editor artifacts
+.DS_Store

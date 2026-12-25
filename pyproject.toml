@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cancer-screen-qc"
+version = "0.1.0"
+description = "Pan-cancer quality control audit CLI for DepMap, PRISM, GDSC, and CTRP datasets"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+authors = [{ name = "Ryoichi Izumita" }]
+dependencies = [
+    "pandas>=2.0",
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pyyaml>=6.0",
+    "pydantic>=2.0",
+    "openpyxl>=3.1",
+    "rdata>=0.11",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+cancer-screen-qc = "cancer_screen_qc.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cancer_screen_qc"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

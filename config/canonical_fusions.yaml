@@ -1,0 +1,358 @@
+schema_version: "1.0"
+
+# Gene symbol / paralog normalization applied to both fusion partners (uppercase)
+# before matching against canonical fusion entries below.
+paralog_map:
+  SSX2B: SSX2
+  SSX4B: SSX4
+  MLL: KMT2A
+  AF4: AFF1
+  AML1: RUNX1
+  ETO: RUNX1T1
+  C11ORF95: ZFTA
+
+# Pan-cancer canonical diagnostic fusions.
+# Matching semantics:
+#   - Fold both partners via paralog_map (upper-case).
+#   - Expected disease match uses case-insensitive substring match against
+#     OncotreePrimaryDisease and OncotreeSubtype.
+#   - Expected lineage match uses case-insensitive substring match against
+#     OncotreeLineage.
+#   - A carrier whose disease/lineage does not match any expected_diseases
+#     (or expected_lineages when expected_diseases is empty) is flagged as
+#     `lineage_mismatch`.
+#   - Only groups with `check_expected_absent: true` emit
+#     `expected_fusion_absent` for models matching expected_diseases that lack
+#     any canonical fusion in the group.
+fusion_groups:
+  # --- Sarcoma ---
+  - id: ewing_ets
+    cancer_type: Ewing Sarcoma
+    category: sarcoma
+    fusions:
+      - EWSR1::FLI1
+      - EWSR1::ERG
+      - EWSR1::FEV
+      - EWSR1::ETV1
+      - EWSR1::ETV4
+      - FUS::FLI1
+      - FUS::ERG
+      - FUS::FEV
+      - FUS::ETV1
+      - FUS::ETV4
+    expected_lineages:
+      - Bone
+      - Soft Tissue
+    expected_diseases:
+      - Ewing Sarcoma
+      - Primitive Neuroectodermal
+    check_expected_absent: true
+    specificity: high
+    notes: Defining FET::ETS fusions of Ewing sarcoma.
+
+  - id: synovial_ss18_ssx
+    cancer_type: Synovial Sarcoma
+    category: sarcoma
+    fusions:
+      - SS18::SSX1
+      - SS18::SSX2
+      - SS18::SSX4
+    expected_lineages:
+      - Soft Tissue
+    expected_diseases:
+      - Synovial Sarcoma
+    check_expected_absent: true
+    specificity: high
+    notes: Pathognomonic of synovial sarcoma; SSX2B->SSX2 and SSX4B->SSX4 via paralog_map.
+
+  - id: rms_pax_foxo1
+    cancer_type: Alveolar Rhabdomyosarcoma
+    category: sarcoma
+    fusions:
+      - PAX3::FOXO1
+      - PAX7::FOXO1
+    expected_lineages:
+      - Soft Tissue
+    expected_diseases:
+      - Rhabdomyosarcoma
+    check_expected_absent: false
+    specificity: high
+    notes: Defining of alveolar RMS (subset of rhabdomyosarcoma, so absent check is off).
+
+  - id: sft_nab2_stat6
+    cancer_type: Solitary Fibrous Tumor
+    category: sarcoma
+    fusions:
+      - NAB2::STAT6
+    expected_lineages:
+      - Soft Tissue
+      - CNS/Brain
+    expected_diseases:
+      - Solitary Fibrous Tumor
+      - Hemangiopericytoma
+    check_expected_absent: true
+    specificity: high
+    notes: Hallmark intrachromosomal inversion fusion of solitary fibrous tumor.
+
+  - id: bcor_ccnb3_sarcoma
+    cancer_type: BCOR::CCNB3 Sarcoma
+    category: sarcoma
+    fusions:
+      - BCOR::CCNB3
+    expected_lineages:
+      - Bone
+      - Soft Tissue
+    expected_diseases:
+      - BCOR
+      - Undifferentiated Round Cell Sarcoma
+      - Sarcoma
+    check_expected_absent: false
+    specificity: high
+    notes: Rare round-cell sarcoma fusion.
+
+  - id: dfsp_col1a1_pdgfb
+    cancer_type: Dermatofibrosarcoma Protuberans
+    category: sarcoma
+    fusions:
+      - COL1A1::PDGFB
+    expected_lineages:
+      - Skin
+      - Soft Tissue
+    expected_diseases:
+      - Dermatofibrosarcoma
+      - Fibrosarcoma
+    check_expected_absent: false
+    specificity: high
+    notes: Hallmark fusion of DFSP and giant cell fibroblastoma.
+
+  # --- Leukemia ---
+  - id: cml_bcr_abl1
+    cancer_type: BCR::ABL1 Leukemia (CML/Ph+ ALL)
+    category: leukemia
+    fusions:
+      - BCR::ABL1
+    expected_lineages:
+      - Myeloid
+      - Lymphoid
+    expected_diseases:
+      - Leukemia
+      - Myeloid
+      - Lymphoblastic
+    check_expected_absent: false
+    specificity: high
+    notes: Philadelphia chromosome fusion seen in CML, Ph+ B-ALL, and rare AML.
+
+  - id: apl_pml_rara
+    cancer_type: Acute Promyelocytic Leukemia
+    category: leukemia
+    fusions:
+      - PML::RARA
+    expected_lineages:
+      - Myeloid
+    expected_diseases:
+      - Acute Promyelocytic Leukemia
+      - Promyelocytic
+    check_expected_absent: true
+    specificity: high
+    notes: Defining t(15;17) fusion of acute promyelocytic leukemia.
+
+  - id: aml_runx1_runx1t1
+    cancer_type: AML with RUNX1::RUNX1T1
+    category: leukemia
+    fusions:
+      - RUNX1::RUNX1T1
+    expected_lineages:
+      - Myeloid
+    expected_diseases:
+      - Acute Myeloid Leukemia
+      - Myeloid
+    check_expected_absent: false
+    specificity: high
+    notes: t(8;21) core-binding factor AML fusion.
+
+  - id: aml_cbfb_myh11
+    cancer_type: AML with CBFB::MYH11
+    category: leukemia
+    fusions:
+      - CBFB::MYH11
+    expected_lineages:
+      - Myeloid
+    expected_diseases:
+      - Acute Myeloid Leukemia
+      - Myeloid
+    check_expected_absent: false
+    specificity: high
+    notes: inv(16)/t(16;16) core-binding factor AML fusion.
+
+  - id: kmt2a_aff1_leukemia
+    cancer_type: KMT2A::AFF1 Leukemia
+    category: leukemia
+    fusions:
+      - KMT2A::AFF1
+    expected_lineages:
+      - Lymphoid
+      - Myeloid
+    expected_diseases:
+      - Leukemia
+      - Lymphoblastic
+      - Acute Myeloid Leukemia
+    check_expected_absent: false
+    specificity: high
+    notes: t(4;11) MLL-AF4 fusion common in infant/B-ALL and rare AML.
+
+  # --- Lung ---
+  - id: lung_eml4_alk
+    cancer_type: ALK-rearranged NSCLC
+    category: lung
+    fusions:
+      - EML4::ALK
+    expected_lineages:
+      - Lung
+    expected_diseases:
+      - Non-Small Cell Lung Cancer
+      - Lung Adenocarcinoma
+      - Lung
+    check_expected_absent: false
+    specificity: high
+    notes: Actionable ALK fusion predominantly in lung adenocarcinoma.
+
+  - id: lung_cd74_ros1
+    cancer_type: ROS1-rearranged NSCLC
+    category: lung
+    fusions:
+      - CD74::ROS1
+    expected_lineages:
+      - Lung
+    expected_diseases:
+      - Non-Small Cell Lung Cancer
+      - Lung Adenocarcinoma
+      - Lung
+    check_expected_absent: false
+    specificity: high
+    notes: Actionable ROS1 fusion predominantly in lung adenocarcinoma.
+
+  - id: lung_kif5b_ret
+    cancer_type: RET-rearranged NSCLC
+    category: lung
+    fusions:
+      - KIF5B::RET
+    expected_lineages:
+      - Lung
+    expected_diseases:
+      - Non-Small Cell Lung Cancer
+      - Lung Adenocarcinoma
+      - Lung
+    check_expected_absent: false
+    specificity: high
+    notes: Canonical KIF5B::RET fusion in NSCLC.
+
+  # --- Prostate ---
+  - id: prostate_tmprss2_erg
+    cancer_type: Prostate Adenocarcinoma
+    category: prostate
+    fusions:
+      - TMPRSS2::ERG
+    expected_lineages:
+      - Prostate
+    expected_diseases:
+      - Prostate
+    check_expected_absent: false
+    specificity: high
+    notes: Recurrent ETS fusion in ~50% of prostate adenocarcinomas.
+
+  # --- Thyroid ---
+  - id: thyroid_ret_fusions
+    cancer_type: RET-rearranged Thyroid Carcinoma
+    category: thyroid
+    fusions:
+      - CCDC6::RET
+      - NCOA4::RET
+    expected_lineages:
+      - Thyroid
+      - Lung
+    expected_diseases:
+      - Thyroid
+      - Non-Small Cell Lung Cancer
+      - Lung Adenocarcinoma
+    check_expected_absent: false
+    specificity: high
+    notes: Classical PTC RET fusions; also observed in a minority of NSCLC.
+
+  # --- Brain ---
+  - id: brain_kiaa1549_braf
+    cancer_type: Pilocytic Astrocytoma / Low-Grade Glioma
+    category: brain
+    fusions:
+      - KIAA1549::BRAF
+    expected_lineages:
+      - CNS/Brain
+    expected_diseases:
+      - Glioma
+      - Astrocytoma
+      - Diffuse Glioma
+      - Brain
+    check_expected_absent: false
+    specificity: high
+    notes: Characteristic fusion of pilocytic astrocytoma and pediatric LGG.
+
+  # --- Other Canonical Tissue-Specific / Multi-Tissue Fusions ---
+  - id: etv6_ntrk3
+    cancer_type: ETV6::NTRK3-driven Tumors
+    category: pan_tissue
+    fusions:
+      - ETV6::NTRK3
+    expected_lineages:
+      - Head and Neck
+      - Breast
+      - Soft Tissue
+      - Thyroid
+      - Kidney
+      - Myeloid
+      - Bowel
+    expected_diseases:
+      - Secretory
+      - Salivary
+      - Breast
+      - Fibrosarcoma
+      - Thyroid
+      - Nephroma
+      - Acute Myeloid Leukemia
+      - Colorectal
+      - Sarcoma
+    check_expected_absent: false
+    specificity: moderate
+    notes: Canonical across secretory carcinoma (salivary/breast), infantile fibrosarcoma, and select thyroid/renal/AML tumors.
+
+  - id: myb_nfib
+    cancer_type: Adenoid Cystic Carcinoma
+    category: pan_tissue
+    fusions:
+      - MYB::NFIB
+    expected_lineages:
+      - Head and Neck
+      - Breast
+      - Lung
+      - Skin
+    expected_diseases:
+      - Adenoid Cystic
+      - Salivary
+      - Head and Neck
+      - Breast
+      - Trachea
+    check_expected_absent: false
+    specificity: high
+    notes: Hallmark fusion of adenoid cystic carcinoma (salivary, breast, airway).
+
+  - id: flhcc_dnajb1_prkaca
+    cancer_type: Fibrolamellar Hepatocellular Carcinoma
+    category: pan_tissue
+    fusions:
+      - DNAJB1::PRKACA
+    expected_lineages:
+      - Liver
+    expected_diseases:
+      - Fibrolamellar
+      - Hepatocellular
+    check_expected_absent: false
+    specificity: high
+    notes: Defining fusion of fibrolamellar HCC (subset of hepatocellular carcinoma).
