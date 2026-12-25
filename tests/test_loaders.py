@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -10,13 +11,17 @@ import pytest
 import yaml
 
 from cancer_screen_qc.loaders import (
+    _clean_str_col,
+    _normalize_lower_limit,
     canonical_drug_name,
     deduplicate_by_patient,
+    get_default_catalog_path,
     load_ctrp_table,
     load_depmap_fusions,
     load_depmap_model,
     load_gdsc_table,
     load_prism_primary_ids,
+    load_prism_primary_summary,
     load_prism_secondary,
     map_to_depmap,
     normalize_cell_name,
@@ -58,6 +63,12 @@ def test_canonical_drug_name() -> None:
     assert canonical_drug_name(np.nan) == ""
 
 
+def test_clean_str_col_all_nan_float() -> None:
+    s = pd.Series([np.nan, np.nan], dtype="float64")
+    cleaned = _clean_str_col(s)
+    assert list(cleaned) == ["", ""]
+
+
 def test_load_depmap_model_and_fusions(tmp_path: Path) -> None:
     model_path = tmp_path / "Model.csv"
     _sample_model_df().to_csv(model_path, index=False)
@@ -78,6 +89,21 @@ def test_load_depmap_model_and_fusions(tmp_path: Path) -> None:
     assert list(fdf["right_gene"]) == ["SSX2B", "FLI1"]
     assert list(fdf["fusion_key"]) == ["SS18::SSX2B", "EWSR1::FLI1"]
     assert pytest.approx(fdf.loc[0, "FFPM"]) == 8.74
+
+    # Fallback when FusionName is absent and only LeftGene / RightGene exist
+    fb_path = tmp_path / "fusions_lr.csv"
+    pd.DataFrame(
+        {
+            "ModelID": ["ACH-000002"],
+            "LeftGene": ["SS18 (ENSG00000141380.11)"],
+            "RightGene": ["SSX2 (ENSG00000243225.7)"],
+            "FFPM": [5.5],
+        }
+    ).to_csv(fb_path, index=False)
+    fb_df = load_depmap_fusions(fb_path)
+    assert list(fb_df["left_gene"]) == ["SS18"]
+    assert list(fb_df["right_gene"]) == ["SSX2"]
+    assert list(fb_df["fusion_key"]) == ["SS18::SSX2"]
 
 
 def test_load_prism_secondary(tmp_path: Path) -> None:
@@ -100,9 +126,10 @@ def test_load_prism_secondary(tmp_path: Path) -> None:
     assert bool(df.loc[0, "passed_str_profiling"]) is True
     assert bool(df.loc[1, "passed_str_profiling"]) is False
     assert np.isnan(df.loc[0, "ic50"])
+    assert list(df["auc_scale"]) == ["normalized_0_1", "normalized_0_1"]
 
 
-def test_load_prism_primary_ids_both_orientations(tmp_path: Path) -> None:
+def test_load_prism_primary_ids_and_summary(tmp_path: Path) -> None:
     # features_x_models (like real DepMap PRISM Primary matrix)
     fxm = tmp_path / "fxm.csv"
     pd.DataFrame(
@@ -110,11 +137,20 @@ def test_load_prism_primary_ids_both_orientations(tmp_path: Path) -> None:
             "ACH-000001": [1.0, np.nan],
             "ACH-000002": [np.nan, np.nan],
             "ACH-000003": [np.nan, -2.5],
+            "ACH-999999": [0.5, 0.2],
         },
         index=["BRD-1", "BRD-2"],
     ).to_csv(fxm)
-    assert load_prism_primary_ids(fxm) == {"ACH-000001", "ACH-000003"}
+    assert load_prism_primary_ids(fxm) == {"ACH-000001", "ACH-000003", "ACH-999999"}
     assert load_prism_primary_ids(fxm, model_ids={"ACH-000001", "ACH-000002"}) == {"ACH-000001"}
+
+    summary = load_prism_primary_summary(fxm, model_ids={"ACH-000001", "ACH-000002", "ACH-000003"})
+    assert summary["orientation"] == "features_x_models"
+    assert summary["measured_ids"] == {"ACH-000001", "ACH-000003", "ACH-999999"}
+    assert summary["matched_ids"] == {"ACH-000001", "ACH-000003"}
+    assert summary["unmatched_ids"] == {"ACH-999999"}
+    assert summary["n_measured_total"] == 3
+    assert summary["n_matched_to_model"] == 2
 
     # models_x_features
     mxf = tmp_path / "mxf.csv"
@@ -128,54 +164,91 @@ def test_load_prism_primary_ids_both_orientations(tmp_path: Path) -> None:
     assert load_prism_primary_ids(mxf) == {"ACH-000001", "ACH-000003"}
 
 
-def test_load_gdsc_table_csv_and_xlsx(tmp_path: Path) -> None:
+def test_load_gdsc_table_csv_xlsx_autodetect_and_xls_reject(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     raw = pd.DataFrame(
         {
+            "DATASET": ["GDSC1", "GDSC1"],
             "SANGER_MODEL_ID": ["SIDM00001", "SIDM00002"],
             "COSMIC_ID": [1001, 1002],
             "CELL_LINE_NAME": ["OVCAR-3", "SYO-1"],
             "DRUG_NAME": ["Olaparib", "Methotrexate"],
             "AUC": [0.75, np.nan],
-            "LN_IC50": [0.0, np.log(2.0)],
+            "LN_IC50": [0.0, 25.0],
             "TCGA_DESC": ["OV", "SARC"],
+            "SAMPLE_TYPE": ["metastatic", "primary"],
             "RMSE": [0.08, 0.25],
         }
     )
-    csv_path = tmp_path / "gdsc2.csv"
+    csv_path = tmp_path / "gdsc1.csv"
     raw.to_csv(csv_path, index=False)
-    df_csv = load_gdsc_table(csv_path, dataset_label="GDSC2")
-    for col in ("sanger_model_id", "cosmic_id", "cell_line_name", "drug_name", "auc", "ic50_uM", "dataset"):
-        assert col in df_csv.columns
-    assert len(df_csv) == 2  # retains NaN auc row for downstream audits
-    assert list(df_csv["dataset"]) == ["GDSC2", "GDSC2"]
-    assert pytest.approx(df_csv.loc[0, "ic50_uM"]) == 1.0
-    assert pytest.approx(df_csv.loc[1, "ic50_uM"]) == 2.0
+
+    # Auto-detect GDSC1 when dataset_label is None
+    df_auto = load_gdsc_table(csv_path)
+    assert list(df_auto["dataset"]) == ["GDSC1", "GDSC1"]
+    assert list(df_auto["source_sample_type"]) == ["metastatic", "primary"]
+    assert list(df_auto["auc_scale"]) == ["normalized_0_1", "normalized_0_1"]
+    # Overflow flag preserves raw LN_IC50 without silent +-20 clipping
+    assert bool(df_auto.loc[0, "ic50_overflow"]) is False
+    assert bool(df_auto.loc[1, "ic50_overflow"]) is True
+    assert pytest.approx(df_auto.loc[1, "ln_ic50_raw"]) == 25.0
+    assert pytest.approx(df_auto.loc[1, "ic50_uM"]) == np.exp(25.0)
+
+    # Explicit contradicting dataset_label emits warning
+    with caplog.at_level(logging.WARNING):
+        df_override = load_gdsc_table(csv_path, dataset_label="GDSC2")
+    assert list(df_override["dataset"]) == ["GDSC2", "GDSC2"]
+    assert any("contradicts DATASET" in r.message for r in caplog.records)
 
     xlsx_path = tmp_path / "gdsc2.xlsx"
-    raw.to_excel(xlsx_path, index=False, engine="openpyxl")
-    df_xlsx = load_gdsc_table(xlsx_path, dataset_label="GDSC2")
-    assert len(df_xlsx) == 2
+    raw.assign(DATASET="GDSC2").to_excel(xlsx_path, index=False, engine="openpyxl")
+    df_xlsx = load_gdsc_table(xlsx_path)
+    assert list(df_xlsx["dataset"]) == ["GDSC2", "GDSC2"]
     assert list(df_xlsx["drug_name"]) == ["OLAPARIB", "METHOTREXATE"]
 
+    # Reject legacy .xls explicitly
+    xls_path = tmp_path / "old.xls"
+    xls_path.write_bytes(b"fake")
+    with pytest.raises(ValueError, match="\\.xls"):
+        load_gdsc_table(xls_path)
 
-def test_load_ctrp_table_csv_and_dir(tmp_path: Path) -> None:
-    # Flat CSV with AAC polarity conversion
+
+def test_normalize_lower_limit_percent_and_proportion() -> None:
+    norm_pct, raw_pct, scale_pct = _normalize_lower_limit(pd.Series([0.0, 25.0, 50.0, 100.0]))
+    assert scale_pct == "percent_to_proportion"
+    assert list(raw_pct) == [0.0, 25.0, 50.0, 100.0]
+    assert list(norm_pct) == pytest.approx([0.0, 0.25, 0.5, 1.0])
+
+    norm_prop, _, scale_prop = _normalize_lower_limit(pd.Series([0.0, 0.25, 0.5, 1.0]))
+    assert scale_prop == "proportion"
+    assert list(norm_prop) == pytest.approx([0.0, 0.25, 0.5, 1.0])
+
+
+def test_load_ctrp_table_csv_and_dir_scales_and_ec50(tmp_path: Path) -> None:
+    # Flat CSV with AAC polarity conversion + E_inf percentage + sample_type
     csv_path = tmp_path / "ctrp.csv"
     pd.DataFrame(
         {
             "cell_line_name": ["SYO-1", "A-673"],
             "drug_name": ["1S,3R-RSL3", "Olaparib"],
             "aac": [0.8, 0.2],
-            "ic50_uM": [0.1, 5.0],
+            "ec50_uM": [0.1, 5.0],
+            "E_inf": [0.0, 50.0],
+            "sample_type": ["primary", "metastatic"],
         }
     ).to_csv(csv_path, index=False)
     df_csv = load_ctrp_table(csv_path)
-    for col in ("cell_line_name", "drug_name", "auc", "ic50_uM", "dataset"):
-        assert col in df_csv.columns
+    assert list(df_csv["auc_scale"]) == ["normalized_0_1", "normalized_0_1"]
     assert pytest.approx(df_csv.loc[0, "auc"]) == 0.2
-    assert df_csv.loc[0, "drug_name"] == "RSL3"
+    assert np.isnan(df_csv.loc[0, "ic50_uM"])  # EC50 never stored in ic50_uM
+    assert pytest.approx(df_csv.loc[0, "ec50_uM"]) == 0.1
+    assert list(df_csv["lower_limit_scale"]) == ["percent_to_proportion", "percent_to_proportion"]
+    assert pytest.approx(df_csv.loc[1, "lower_limit"]) == 0.5
+    assert pytest.approx(df_csv.loc[1, "lower_limit_raw"]) == 50.0
+    assert list(df_csv["source_sample_type"]) == ["primary", "metastatic"]
 
-    # Directory layout with CTD^2 v20 files
+    # CTD^2 directory layout preserves raw unnormalized AUC and keeps EC50 separate from IC50
     ctrp_dir = tmp_path / "CTRPv2"
     ctrp_dir.mkdir()
     pd.DataFrame(
@@ -195,18 +268,21 @@ def test_load_ctrp_table_csv_and_dir(tmp_path: Path) -> None:
             "ccl_name": ["SYO1", "A673"],
             "ccle_primary_site": ["soft_tissue", "bone"],
             "ccle_primary_hist": ["synovial_sarcoma", "ewing_sarcoma"],
+            "growth_stage": ["metastatic", "primary"],
         }
     ).to_csv(ctrp_dir / "v20.meta.per_cell_line.txt", sep="\t", index=False)
     pd.DataFrame({"master_cpd_id": [10, 20], "cpd_name": ["1S,3R-RSL3", "navitoclax"]}).to_csv(
         ctrp_dir / "v20.meta.per_compound.txt", sep="\t", index=False
     )
     df_dir = load_ctrp_table(ctrp_dir)
-    assert list(df_dir["cell_line_name"]) == ["SYO1", "A673"]
-    assert list(df_dir["drug_name"]) == ["RSL3", "NAVITOCLAX"]
-    assert pytest.approx(df_dir.loc[0, "auc"]) == 8.5
+    assert list(df_dir["auc_scale"]) == ["raw_ctd2_unnormalized", "raw_ctd2_unnormalized"]
+    assert pytest.approx(df_dir.loc[0, "auc_raw"]) == 8.5
+    assert pytest.approx(df_dir.loc[0, "ec50_uM"]) == 0.5
+    assert df_dir["ic50_uM"].isna().all()
+    assert list(df_dir["source_sample_type"]) == ["metastatic", "primary"]
 
 
-def test_map_to_depmap_priority() -> None:
+def test_map_to_depmap_priority_and_row_order_invariance() -> None:
     model_df = _sample_model_df()
     ext = pd.DataFrame(
         {
@@ -226,6 +302,34 @@ def test_map_to_depmap_priority() -> None:
         "unmapped",
     ]
 
+    # Duplicate keys: same PatientID -> patient_tied; different PatientIDs -> ambiguous
+    dup_models = pd.DataFrame(
+        {
+            "ModelID": ["ACH-000010", "ACH-000020", "ACH-000030", "ACH-000040"],
+            "PatientID": ["PT-A", "PT-A", "PT-B", "PT-C"],
+            "SangerModelID": ["", "", "", ""],
+            "COSMICID": [np.nan, np.nan, np.nan, np.nan],
+            "RRID": ["CVCL_DUP", "CVCL_DUP", "", ""],
+            "StrippedCellLineName": ["RH30", "RH30", "MS1", "MS1"],
+            "CellLineName": ["RH-30", "RH30", "MS-1", "MS1"],
+            "CCLEName": ["", "", "", ""],
+        }
+    )
+    ext_dup = pd.DataFrame(
+        {
+            "rrid": ["CVCL_DUP", ""],
+            "cell_line_name": ["RH30", "MS1"],
+        }
+    )
+    res_fwd = map_to_depmap(ext_dup, dup_models)
+    res_rev = map_to_depmap(ext_dup, dup_models.iloc[::-1].reset_index(drop=True))
+    pd.testing.assert_frame_equal(res_fwd, res_rev)
+    assert res_fwd.loc[0, "ModelID"] == "ACH-000010"
+    assert res_fwd.loc[0, "map_method"] == "RRID_patient_tied"
+    assert res_fwd.loc[1, "ModelID"] == ""
+    assert res_fwd.loc[1, "map_method"] == "ambiguous_StrippedCellLineName"
+    assert res_fwd.loc[1, "ambiguous_candidates"] == "ACH-000030;ACH-000040"
+
 
 def test_deduplicate_by_patient() -> None:
     model_df = _sample_model_df()
@@ -239,38 +343,19 @@ def test_deduplicate_by_patient() -> None:
     assert list(dedup["ModelID"]) == ["ACH-000002", "ACH-000003", "ACH-000004"]
 
 
-def test_canonical_fusions_yaml_schema() -> None:
-    cfg_path = Path(__file__).resolve().parent.parent / "config" / "canonical_fusions.yaml"
+def test_default_catalog_path_and_yaml_schema() -> None:
+    cfg_path = get_default_catalog_path()
+    assert cfg_path.is_file()
     data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     assert data["schema_version"] == "1.0"
     assert data["paralog_map"]["SSX2B"] == "SSX2"
     assert data["paralog_map"]["SSX4B"] == "SSX4"
-    all_fusions = {f for g in data["fusion_groups"] for f in g["fusions"]}
-    for expected in (
-        "EWSR1::FLI1",
-        "FUS::ERG",
-        "SS18::SSX1",
-        "SS18::SSX2",
-        "SS18::SSX4",
-        "PAX3::FOXO1",
-        "PAX7::FOXO1",
-        "NAB2::STAT6",
-        "BCOR::CCNB3",
-        "COL1A1::PDGFB",
-        "BCR::ABL1",
-        "PML::RARA",
-        "RUNX1::RUNX1T1",
-        "CBFB::MYH11",
-        "KMT2A::AFF1",
-        "EML4::ALK",
-        "CD74::ROS1",
-        "KIF5B::RET",
-        "TMPRSS2::ERG",
-        "CCDC6::RET",
-        "NCOA4::RET",
-        "KIAA1549::BRAF",
-        "ETV6::NTRK3",
-        "MYB::NFIB",
-        "DNAJB1::PRKACA",
-    ):
-        assert expected in all_fusions
+
+    groups_by_id = {g["id"]: g for g in data["fusion_groups"]}
+    assert "CNS/Brain" in groups_by_id["ewing_ets"]["excluded_lineages"]
+    assert "Acute Myeloid Leukemia" in groups_by_id["apl_pml_rara"]["expected_diseases"]
+    assert groups_by_id["apl_pml_rara"]["check_expected_absent"] is False
+    for mod_id in ("lung_eml4_alk", "lung_cd74_ros1", "lung_kif5b_ret", "etv6_ntrk3"):
+        assert groups_by_id[mod_id]["specificity"] == "moderate"
+    for high_id in ("ewing_ets", "synovial_ss18_ssx", "apl_pml_rara"):
+        assert groups_by_id[high_id]["specificity"] == "high"

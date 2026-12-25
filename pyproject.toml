@@ -31,6 +31,9 @@ cancer-screen-qc = "cancer_screen_qc.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/cancer_screen_qc"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"config/canonical_fusions.yaml" = "cancer_screen_qc/data/canonical_fusions.yaml"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"

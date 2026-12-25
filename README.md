@@ -3,16 +3,18 @@
 Pan-cancer quality control (QC) audit CLI for public cancer cell-line and drug-screening datasets (**DepMap**, **PRISM**, **GDSC1/GDSC2**, **CTRP v2**).
 
 Detects:
-- **M-A — Lineage & Fusion Concordance**: cross-checks canonical diagnostic fusions (with paralog folding such as `SSX2B -> SSX2`, `SSX4B -> SSX4`) against registered `OncotreeLineage` / `OncotreePrimaryDisease` labels and optional Cellosaurus misidentified RRID lists.
-- **M-B — Cross-Dataset Annotation & Duplicate Audit**: tracks ID mapping coverage across DepMap, GDSC, and CTRP; flags tissue/disease annotation drift and same-`PatientID` duplicate/sibling model clusters.
-- **M-C — Dose-Response Curve Sanity Audit**: flags inverted 4PL curves (`slope <= 0`), extreme asymptotes, low `R²`, out-of-range finite `IC50` values, anomalous `AUC` (`< 0` or `> 1.5`), and failed STR profiling.
-- **M-D — Cohort Overlap & Data Leakage Audit**: quantifies effective non-NaN `AUC` cell-line overlap across screens (including pre-dedup PRISM measured IDs and patient-aware biological sibling overlap) to prevent mislabeled "independent" validations.
+- **M-A — Lineage & Fusion Concordance**: cross-checks canonical diagnostic fusions (with paralog folding such as `SSX2B -> SSX2`, `SSX4B -> SSX4`) against registered `OncotreeLineage` / `OncotreePrimaryDisease` / `OncotreeSubtype` labels, honoring `excluded_lineages` and `specificity` (`high` vs `moderate`), plus optional Cellosaurus misidentified RRID lists.
+- **M-B — Cross-Dataset Annotation & Duplicate Audit**: tracks row-order-invariant ID mapping coverage across DepMap, GDSC1/GDSC2, and CTRP (including ambiguous key detection); flags tissue/disease/sample-type drift using explicit TCGA/GDSC code mappings (separating `unresolved_code` from conflicts) and same-`PatientID` sibling model clusters.
+- **M-C — Dose-Response Curve Sanity Audit**: flags negative/zero slope parameters, extreme asymptotes (normalizing CTRP `E_inf` percent scale to proportion scale), low `R²`, row-level concentration-range out-of-range finite `IC50` values, anomalous normalized `AUC` (`< 0` or `> 1.5`, skipping unnormalized CTD² `area_under_curve`), and explicit 4-state STR profiling status (`passed`/`failed`/`unknown`/`not_available`).
+- **M-D — Cohort Overlap & Data Leakage Audit**: quantifies effective non-NaN `AUC` cell-line overlap across screens (including pre-dedup PRISM measured IDs, unmatched IDs, global vs stratum patient-aware sibling overlap, subtype scope, and small-sample flags) to prevent mislabeled "independent" validations.
 
 ## Installation
 
 ```bash
 uv sync --extra dev
 ```
+
+`config/canonical_fusions.yaml` is bundled inside the wheel as package data (`cancer_screen_qc/data/canonical_fusions.yaml`), so `cancer-screen-qc` finds the default catalog automatically from any working directory.
 
 ## Usage
 
@@ -23,13 +25,18 @@ uv run cancer-screen-qc audit \
   --prism-primary data/Repurposing_Public_24Q2_Extended_Primary_Data_Matrix.csv \
   --prism-secondary data/secondary-screen-dose-response-curve-parameters.csv \
   --gdsc data/GDSC2_fitted_dose_response_27Oct23.xlsx \
+  --gdsc data/GDSC1_fitted_dose_response_27Oct23.xlsx \
   --ctrp data/CTRPv2.rds \
-  --catalog config/canonical_fusions.yaml \
+  --target-drugs "1S,3R-RSL-3;OLAPARIB;METHOTREXATE" \
   --emit-forum-drafts \
   --out results/
 ```
 
-All inputs are optional; supply any subset of datasets to run the corresponding QC modules.
+Notes:
+- `--gdsc` is repeatable; when `--gdsc-label` is omitted, `GDSC1`/`GDSC2` is auto-detected from the `DATASET` column.
+- `--ctrp-dir` is accepted as an alias for `--ctrp`.
+- `--target-drugs` is repeatable and splits on `;` (preserving commas inside compound names such as `1S,3R-RSL-3`).
+- All inputs are optional; supply any subset of datasets to run the corresponding QC modules.
 
 Outputs written to `--out`:
 - `qc_lineage_fusion_alerts.csv`
@@ -37,7 +44,7 @@ Outputs written to `--out`:
 - `qc_curve_anomalies.csv`
 - `qc_cohort_overlap.csv`
 - `qc_report.md`
-- `qc_summary.json`
+- `qc_summary.json` (strict RFC 8259 JSON with SHA-256 provenance)
 - `forum_drafts/*.md` (optional, when `--emit-forum-drafts` is set)
 
 ## Development

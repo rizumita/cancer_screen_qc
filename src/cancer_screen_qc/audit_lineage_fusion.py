@@ -4,6 +4,18 @@ Cross-checks somatic RNA fusions (e.g., DepMap ``OmicsFusionFiltered.csv``)
 against registered cell line annotations (``Model.csv``) using an extensible
 YAML catalog of canonical lineage-defining fusions with paralog folding
 (e.g., ``SSX2B -> SSX2``, ``SSX4B -> SSX4``).
+
+Hardening notes:
+- Prioritizes ``expected_diseases`` / ``expected_codes`` over ``expected_lineages``
+  whenever ``expected_diseases`` is non-empty and the model carries a disease/subtype
+  annotation (distinguishing ``same_lineage_disease_mismatch`` from
+  ``cross_lineage_mismatch``).
+- Honors YAML ``specificity``: ``"high"`` emits ``lineage_mismatch`` (``severity="high"``);
+  ``"moderate"`` / ``"low"`` emits ``unusual_fusion_context`` (``severity="medium"``).
+- Respects ``excluded_lineages`` when evaluating ``expected_fusion_absent`` and
+  labels absence as ``not_detected_in_filtered_calls``.
+- Defaults ``check_expected_absent`` to ``False`` when omitted in YAML and raises
+  ``ValueError`` on malformed catalog groups.
 """
 
 from __future__ import annotations
@@ -24,24 +36,14 @@ _COMMENT_MISID_RE = re.compile(
     re.IGNORECASE,
 )
 
-_ANNOTATION_COLS = (
-    "OncotreeLineage",
-    "OncotreePrimaryDisease",
-    "OncotreeSubtype",
-    "OncotreeCode",
-    "DepmapModelType",
-)
-
-_SPECIFIC_DISEASE_COLS = (
-    "OncotreePrimaryDisease",
-    "OncotreeSubtype",
-    "OncotreeCode",
-    "DepmapModelType",
-)
+_VALID_SPECIFICITIES = {"high", "moderate", "low"}
 
 _ALERT_COLUMNS = [
     "alert_type",
     "severity",
+    "specificity",
+    "mismatch_scope",
+    "detection_status",
     "model_id",
     "cell_line_name",
     "patient_id",
@@ -61,14 +63,20 @@ _ALERT_COLUMNS = [
     "observed_code",
     "expected_lineages",
     "expected_diseases",
+    "excluded_lineages",
     "public_comments",
     "detail",
 ]
 
 
 def _clean_str(val: object) -> str:
-    if val is None or (isinstance(val, float) and math.isnan(val)):
+    if val is None or (isinstance(val, (float, np.floating)) and math.isnan(float(val))):
         return ""
+    try:
+        if pd.isna(val):
+            return ""
+    except (TypeError, ValueError):
+        pass
     s = str(val).strip()
     if s.lower() in {"nan", "none", "na", "null"}:
         return ""
@@ -92,7 +100,7 @@ def _parse_fusion_pair(
     right_gene: object,
     paralog_map: dict[str, str],
 ) -> tuple[str, str, str, bool]:
-    """Return (left_norm, right_norm, raw_display, any_paralog_folded)."""
+    """Return ``(left_norm, right_norm, raw_display, any_paralog_folded)``."""
     raw_str = _clean_str(raw_fusion)
     left_raw = ""
     right_raw = ""
@@ -111,7 +119,7 @@ def _parse_fusion_pair(
     return left_norm, right_norm, display, (left_folded or right_folded)
 
 
-def _normalize_pattern_list(value: object) -> list[str]:
+def _normalize_pattern_list(value: object, *, field_name: str = "pattern") -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
@@ -120,51 +128,74 @@ def _normalize_pattern_list(value: object) -> list[str]:
     if isinstance(value, (list, tuple, set)):
         out: list[str] = []
         for item in value:
+            if not isinstance(item, (str, int, float)):
+                raise ValueError(f"Invalid entry in '{field_name}': {item!r}")
             s = str(item).strip()
             if s:
                 out.append(s)
         return out
-    return []
+    raise ValueError(f"Expected string or list for '{field_name}', got {type(value).__name__}")
 
 
 def _expand_group_pairs(
     spec: dict[str, Any],
     paralog_map: dict[str, str],
+    *,
+    group_name: str,
 ) -> set[str]:
     pairs: set[str] = set()
 
-    # Style 1: explicit list of fusion strings under `fusions` or `pairs`
     for key in ("fusions", "pairs", "canonical_pairs"):
-        raw_items = spec.get(key)
-        if isinstance(raw_items, (list, tuple)):
-            for item in raw_items:
-                if isinstance(item, str):
-                    l_norm, r_norm, _, _ = _parse_fusion_pair(item, "", "", paralog_map)
-                    if l_norm and r_norm:
-                        pairs.add(f"{l_norm}::{r_norm}")
-                elif isinstance(item, dict):
-                    l_norm, r_norm, _, _ = _parse_fusion_pair(
-                        item.get("fusion", ""),
-                        item.get("left", item.get("partner_5p", "")),
-                        item.get("right", item.get("partner_3p", "")),
-                        paralog_map,
+        if key not in spec or spec[key] is None:
+            continue
+        raw_items = spec[key]
+        if not isinstance(raw_items, (list, tuple)):
+            raise ValueError(
+                f"Fusion group '{group_name}' field '{key}' must be a list, got {type(raw_items).__name__}"
+            )
+        for item in raw_items:
+            if isinstance(item, str):
+                l_norm, r_norm, _, _ = _parse_fusion_pair(item, "", "", paralog_map)
+                if not (l_norm and r_norm):
+                    raise ValueError(
+                        f"Fusion group '{group_name}' contains malformed fusion string: {item!r}"
                     )
-                    if l_norm and r_norm:
-                        pairs.add(f"{l_norm}::{r_norm}")
+                pairs.add(f"{l_norm}::{r_norm}")
+            elif isinstance(item, dict):
+                l_norm, r_norm, _, _ = _parse_fusion_pair(
+                    item.get("fusion", ""),
+                    item.get("left", item.get("partner_5p", "")),
+                    item.get("right", item.get("partner_3p", "")),
+                    paralog_map,
+                )
+                if not (l_norm and r_norm):
+                    raise ValueError(
+                        f"Fusion group '{group_name}' contains malformed fusion dict: {item!r}"
+                    )
+                pairs.add(f"{l_norm}::{r_norm}")
+            else:
+                raise ValueError(
+                    f"Fusion group '{group_name}' field '{key}' has invalid item: {item!r}"
+                )
 
-    # Style 2: Cartesian product of left_genes x right_genes (multiple alias keys)
     lefts = _normalize_pattern_list(
         spec.get("left_genes")
         or spec.get("partners_5p")
         or spec.get("five_prime")
-        or spec.get("left")
+        or spec.get("left"),
+        field_name=f"{group_name}.left_genes",
     )
     rights = _normalize_pattern_list(
         spec.get("right_genes")
         or spec.get("partners_3p")
         or spec.get("three_prime")
-        or spec.get("right")
+        or spec.get("right"),
+        field_name=f"{group_name}.right_genes",
     )
+    if bool(lefts) != bool(rights):
+        raise ValueError(
+            f"Fusion group '{group_name}' must specify both left_genes and right_genes"
+        )
     if lefts and rights:
         for l_gene in lefts:
             for r_gene in rights:
@@ -179,25 +210,18 @@ def _expand_group_pairs(
 def _load_fusion_catalog(
     catalog_path: Path,
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    """Load and normalize the YAML canonical fusion catalog.
-
-    Supports flexible top-level layouts:
-    - ``paralog_map`` / ``paralog_normalization`` / ``paralogs`` / ``gene_aliases``
-    - ``fusions`` / ``fusion_groups`` / ``canonical_fusions`` as either a list
-      of group dicts or a mapping of ``group_name -> group_dict``.
-    """
-    raw = yaml.safe_load(Path(catalog_path).read_text(encoding="utf-8")) or {}
+    """Load and strictly validate the YAML canonical fusion catalog."""
+    raw = yaml.safe_load(Path(catalog_path).read_text(encoding="utf-8"))
+    if raw is None:
+        raise ValueError(f"Fusion catalog is empty: {catalog_path}")
     if not isinstance(raw, dict):
         raise ValueError(f"Fusion catalog must be a YAML mapping: {catalog_path}")
 
     raw_paralogs: dict[str, Any] = {}
-    for key in (
-        "paralog_map",
-        "paralog_normalization",
-        "paralogs",
-        "gene_aliases",
-    ):
+    for key in ("paralog_map", "paralog_normalization", "paralogs", "gene_aliases"):
         cand = raw.get(key)
+        if cand is not None and not isinstance(cand, dict):
+            raise ValueError(f"Catalog field '{key}' must be a mapping in {catalog_path}")
         if isinstance(cand, dict):
             raw_paralogs.update(cand)
     paralog_map: dict[str, str] = {
@@ -207,53 +231,86 @@ def _load_fusion_catalog(
     }
 
     raw_groups: Any = None
-    for key in ("fusions", "fusion_groups", "canonical_fusions", "groups"):
+    for key in ("fusion_groups", "fusions", "canonical_fusions", "groups"):
         if key in raw and raw[key] is not None:
             raw_groups = raw[key]
             break
+
+    if raw_groups is None:
+        raise ValueError(
+            f"Fusion catalog missing 'fusion_groups' (or 'fusions') section: {catalog_path}"
+        )
 
     items: list[tuple[str, dict[str, Any]]] = []
     if isinstance(raw_groups, list):
         for idx, entry in enumerate(raw_groups):
             if not isinstance(entry, dict):
-                continue
-            name = _clean_str(
-                entry.get("id")
-                or entry.get("name")
-                or entry.get("group")
-                or f"group_{idx}"
-            )
+                raise ValueError(
+                    f"Fusion group at index {idx} must be a mapping, got {type(entry).__name__}"
+                )
+            name = _clean_str(entry.get("id") or entry.get("name") or entry.get("group"))
+            if not name:
+                name = f"group_{idx}"
             items.append((name, entry))
     elif isinstance(raw_groups, dict):
         for name, entry in raw_groups.items():
-            if isinstance(entry, dict):
-                items.append((str(name).strip(), entry))
+            if not isinstance(entry, dict):
+                raise ValueError(
+                    f"Fusion group '{name}' must be a mapping, got {type(entry).__name__}"
+                )
+            items.append((str(name).strip(), entry))
+    else:
+        raise ValueError(
+            f"Catalog 'fusion_groups' must be a list or mapping, got {type(raw_groups).__name__}"
+        )
 
     groups: list[dict[str, Any]] = []
     for name, spec in items:
-        pairs = _expand_group_pairs(spec, paralog_map)
+        pairs = _expand_group_pairs(spec, paralog_map, group_name=name)
         if not pairs:
-            continue
+            raise ValueError(f"Fusion group '{name}' defines no valid fusion pairs")
+
         expected_lineages = _normalize_pattern_list(
-            spec.get("expected_lineages") or spec.get("lineages")
+            spec.get("expected_lineages") or spec.get("lineages"),
+            field_name=f"{name}.expected_lineages",
         )
         expected_diseases = _normalize_pattern_list(
             spec.get("expected_diseases")
             or spec.get("expected_subtypes")
             or spec.get("diseases")
             or spec.get("disease_keywords")
-            or spec.get("subtypes")
+            or spec.get("subtypes"),
+            field_name=f"{name}.expected_diseases",
         )
         expected_codes = _normalize_pattern_list(
             spec.get("expected_oncotree_codes")
             or spec.get("expected_codes")
-            or spec.get("oncotree_codes")
+            or spec.get("oncotree_codes"),
+            field_name=f"{name}.expected_codes",
         )
-        # Allow a group to omit expected_lineages and only specify diseases/codes
-        check_absent_default = bool(expected_diseases or expected_codes)
-        check_absent = bool(
-            spec.get("check_expected_absent", spec.get("check_absent", check_absent_default))
+        excluded_lineages = _normalize_pattern_list(
+            spec.get("excluded_lineages"),
+            field_name=f"{name}.excluded_lineages",
         )
+        if not (expected_lineages or expected_diseases or expected_codes):
+            raise ValueError(
+                f"Fusion group '{name}' must specify at least one of expected_lineages, expected_diseases, or expected_codes"
+            )
+
+        # P3-10: Default check_expected_absent to False unless explicitly enabled
+        check_absent_raw = spec.get("check_expected_absent", spec.get("check_absent", False))
+        if not isinstance(check_absent_raw, bool):
+            raise ValueError(
+                f"Fusion group '{name}' field 'check_expected_absent' must be boolean, got {check_absent_raw!r}"
+            )
+
+        specificity = _clean_str(spec.get("specificity", "high")).lower() or "high"
+        if specificity not in _VALID_SPECIFICITIES:
+            raise ValueError(
+                f"Fusion group '{name}' has invalid specificity '{specificity}' "
+                f"(expected one of {sorted(_VALID_SPECIFICITIES)})"
+            )
+
         groups.append(
             {
                 "name": name,
@@ -261,9 +318,11 @@ def _load_fusion_catalog(
                 "expected_lineages": expected_lineages,
                 "expected_diseases": expected_diseases,
                 "expected_codes": expected_codes,
-                "check_absent": check_absent,
+                "excluded_lineages": excluded_lineages,
+                "check_absent": check_absent_raw,
+                "specificity": specificity,
                 "bidirectional": bool(spec.get("bidirectional", False)),
-                "description": _clean_str(spec.get("description", "")),
+                "description": _clean_str(spec.get("description") or spec.get("notes") or ""),
             }
         )
 
@@ -279,7 +338,6 @@ def _matches_any_keyword(text: str, keywords: list[str]) -> bool:
         if not kw_low:
             continue
         if len(kw_low) <= 4 and kw_low.isalpha():
-            # Short tokens like "OS", "SS", "CML", "AML", "ALL" match whole words
             if re.search(rf"(?<![a-z0-9]){re.escape(kw_low)}(?![a-z0-9])", low):
                 return True
         elif kw_low in low:
@@ -294,31 +352,49 @@ def _matches_code(observed_code: str, expected_codes: list[str]) -> bool:
     return obs in {c.strip().upper() for c in expected_codes if c.strip()}
 
 
-def _model_matches_group_for_concordance(
+def _evaluate_group_concordance(
     row_meta: dict[str, str],
     group: dict[str, Any],
-) -> bool:
-    """Return True if a model's annotation is compatible with a fusion group."""
-    lineage = row_meta["lineage"]
-    disease = row_meta["disease"]
-    subtype = row_meta["subtype"]
-    code = row_meta["code"]
-    model_type = row_meta["model_type"]
+) -> tuple[bool, str]:
+    """Evaluate model vs fusion group concordance.
 
-    combined_all = " | ".join(
-        part for part in (lineage, disease, subtype, code, model_type) if part
+    Returns ``(is_concordant, mismatch_scope)``.
+    ``mismatch_scope`` is ``""`` when concordant, or one of:
+    - ``"same_lineage_disease_mismatch"``
+    - ``"cross_lineage_mismatch"``
+
+    P1-4: Whenever ``expected_diseases`` (or ``expected_codes``) is non-empty AND
+    the model carries a disease/subtype/code annotation, disease/code match is
+    required rather than falling back to ``expected_lineages``.
+    """
+    lineage = row_meta["lineage"]
+    disease_text = " | ".join(
+        part
+        for part in (
+            row_meta["disease"],
+            row_meta["subtype"],
+            row_meta["code"],
+            row_meta["model_type"],
+        )
+        if part
     )
-    if _matches_any_keyword(lineage, group["expected_lineages"]):
-        return True
-    if _matches_any_keyword(combined_all, group["expected_lineages"]):
-        return True
-    if _matches_any_keyword(combined_all, group["expected_diseases"]):
-        return True
-    if _matches_code(code, group["expected_codes"]) or _matches_code(
-        model_type, group["expected_codes"]
-    ):
-        return True
-    return False
+    has_disease_label = bool(disease_text)
+    lineage_match = _matches_any_keyword(lineage, group["expected_lineages"])
+
+    if (group["expected_diseases"] or group["expected_codes"]) and has_disease_label:
+        disease_match = _matches_any_keyword(disease_text, group["expected_diseases"])
+        code_match = _matches_code(row_meta["code"], group["expected_codes"]) or _matches_code(
+            row_meta["model_type"], group["expected_codes"]
+        )
+        if disease_match or code_match:
+            return True, ""
+        scope = "same_lineage_disease_mismatch" if lineage_match else "cross_lineage_mismatch"
+        return False, scope
+
+    # Fallback to lineage only when expected_diseases is empty OR model lacks disease label
+    if lineage_match:
+        return True, ""
+    return False, "cross_lineage_mismatch"
 
 
 def _model_strictly_expects_group(
@@ -328,6 +404,12 @@ def _model_strictly_expects_group(
     """Return True only when specific disease/subtype/code requires the fusion."""
     if not group["check_absent"]:
         return False
+    # P2-4: Respect excluded_lineages (e.g. CNS/Brain PNET excluded from ewing_ets absent check)
+    if group["excluded_lineages"] and _matches_any_keyword(
+        row_meta["lineage"], group["excluded_lineages"]
+    ):
+        return False
+
     disease_text = " | ".join(
         part
         for part in (
@@ -360,11 +442,6 @@ def _safe_float(val: object) -> float:
     return f
 
 
-def _safe_int_or_nan(val: object) -> float:
-    f = _safe_float(val)
-    return f
-
-
 def run_lineage_fusion_audit(
     model_df: pd.DataFrame,
     fusion_df: pd.DataFrame,
@@ -375,30 +452,10 @@ def run_lineage_fusion_audit(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Audit RNA fusion calls against registered cell line lineage/disease.
 
-    Parameters
-    ----------
-    model_df:
-        DepMap ``Model.csv`` DataFrame (expects ``ModelID`` and OncoTree columns).
-    fusion_df:
-        DepMap ``OmicsFusionFiltered.csv`` DataFrame (expects ``ModelID`` and
-        ``FusionName`` and/or ``LeftGene``/``RightGene``; optional ``FFPM``).
-    catalog_path:
-        Path to ``config/canonical_fusions.yaml``.
-    min_ffpm:
-        Minimum ``FFPM`` required for a fusion call to be evaluated.
-    cellosaurus_misid_rrids:
-        Optional set of known misidentified/contaminated Cellosaurus RRIDs
-        (e.g. ``{"CVCL_ZV94"}``).
-
-    Returns
-    -------
-    alerts_df, stats:
-        DataFrame of alerts (``lineage_mismatch``, ``expected_fusion_absent``,
-        ``known_misidentified_rrid``) and JSON-safe summary statistics dict.
+    Returns ``(alerts_df, stats)`` with zero ``inf`` values.
     """
     paralog_map, groups = _load_fusion_catalog(catalog_path)
 
-    # Index canonical fusion pair -> list of matching catalog groups
     pair_to_groups: dict[str, list[dict[str, Any]]] = {}
     for g in groups:
         for pair in g["pairs"]:
@@ -415,7 +472,6 @@ def run_lineage_fusion_audit(
         if _clean_str(r)
     }
 
-    # Build model metadata lookup
     model_meta: dict[str, dict[str, str]] = {}
     if model_df is not None and not model_df.empty and "ModelID" in model_df.columns:
         for _, row in model_df.iterrows():
@@ -435,7 +491,6 @@ def run_lineage_fusion_audit(
                 "public_comments": _clean_str(row.get("PublicComments")),
             }
 
-    # Normalize fusions and aggregate best call per (ModelID, canonical_fusion)
     profiled_models: set[str] = set()
     best_fusions: dict[tuple[str, str], dict[str, Any]] = {}
     model_groups_present: dict[str, set[str]] = {}
@@ -477,8 +532,8 @@ def run_lineage_fusion_audit(
             if canonical not in pair_to_groups:
                 continue
 
-            junc = _safe_int_or_nan(row.get("JunctionReadCount")) if has_junc else float("nan")
-            span = _safe_int_or_nan(row.get("SpanningFragCount")) if has_span else float("nan")
+            junc = _safe_float(row.get("JunctionReadCount")) if has_junc else float("nan")
+            span = _safe_float(row.get("SpanningFragCount")) if has_span else float("nan")
 
             for g in pair_to_groups[canonical]:
                 model_groups_present.setdefault(mid, set()).add(g["name"])
@@ -498,30 +553,38 @@ def run_lineage_fusion_audit(
                 }
 
     alerts: list[dict[str, Any]] = []
-    models_with_mismatch_or_absent: set[str] = set()
+    models_with_other_alert: set[str] = set()
 
-    # 1. Lineage mismatches for detected canonical fusions
+    # 1. Mismatch / unusual context for detected canonical fusions
     for (mid, canonical), call in best_fusions.items():
         meta = model_meta.get(mid)
         if meta is None:
             continue
         matching_groups = pair_to_groups[canonical]
-        compatible = any(
-            _model_matches_group_for_concordance(meta, g) for g in matching_groups
-        )
-        if compatible:
+        evaluations = [_evaluate_group_concordance(meta, g) for g in matching_groups]
+        if any(ok for ok, _ in evaluations):
             continue
 
-        models_with_mismatch_or_absent.add(mid)
-        primary_group = matching_groups[0]
+        # Select primary group (prefer highest specificity, then cross-lineage)
+        primary_group = sorted(
+            matching_groups,
+            key=lambda g: (0 if g["specificity"] == "high" else (1 if g["specificity"] == "moderate" else 2)),
+        )[0]
+        _, mismatch_scope = _evaluate_group_concordance(meta, primary_group)
+        specificity = primary_group["specificity"]
+        if specificity == "high":
+            alert_type = "lineage_mismatch"
+            severity = "high"
+        else:
+            alert_type = "unusual_fusion_context"
+            severity = "medium"
+
+        models_with_other_alert.add(mid)
         known_misid = bool(meta["rrid"] and meta["rrid"] in misid_set)
         comment_flag = bool(_COMMENT_MISID_RE.search(meta["public_comments"]))
-        exp_lineages = sorted(
-            {ln for g in matching_groups for ln in g["expected_lineages"]}
-        )
-        exp_diseases = sorted(
-            {ds for g in matching_groups for ds in g["expected_diseases"]}
-        )
+        exp_lineages = sorted({ln for g in matching_groups for ln in g["expected_lineages"]})
+        exp_diseases = sorted({ds for g in matching_groups for ds in g["expected_diseases"]})
+        excl_lineages = sorted({el for g in matching_groups for el in g["excluded_lineages"]})
         ffpm_txt = (
             f"{call['ffpm']:.4f}"
             if isinstance(call["ffpm"], float) and not math.isnan(call["ffpm"])
@@ -529,8 +592,11 @@ def run_lineage_fusion_audit(
         )
         alerts.append(
             {
-                "alert_type": "lineage_mismatch",
-                "severity": "high",
+                "alert_type": alert_type,
+                "severity": severity,
+                "specificity": specificity,
+                "mismatch_scope": mismatch_scope,
+                "detection_status": "detected",
                 "model_id": mid,
                 "cell_line_name": meta["cell_line_name"],
                 "patient_id": meta["patient_id"],
@@ -550,16 +616,18 @@ def run_lineage_fusion_audit(
                 "observed_code": meta["code"],
                 "expected_lineages": "; ".join(exp_lineages),
                 "expected_diseases": "; ".join(exp_diseases),
+                "excluded_lineages": "; ".join(excl_lineages),
                 "public_comments": meta["public_comments"],
                 "detail": (
-                    f"Detected {canonical} (raw={call['raw_fusion']}, FFPM={ffpm_txt}) "
-                    f"in {meta['disease'] or meta['lineage'] or 'unknown'}, "
+                    f"Detected {canonical} (raw={call['raw_fusion']}, FFPM={ffpm_txt}, "
+                    f"specificity={specificity}, scope={mismatch_scope}) in "
+                    f"{meta['lineage'] or 'unknown'} / {meta['disease'] or meta['subtype'] or 'unknown'}, "
                     f"expected {'; '.join(exp_diseases or exp_lineages)}"
                 ),
             }
         )
 
-    # 2. Expected fusion absent (only for profiled models with specific disease/subtype)
+    # 2. Expected fusion not detected in filtered calls
     for mid in sorted(profiled_models):
         meta = model_meta.get(mid)
         if meta is None:
@@ -570,7 +638,7 @@ def run_lineage_fusion_audit(
                 continue
             if g["name"] in present_groups:
                 continue
-            models_with_mismatch_or_absent.add(mid)
+            models_with_other_alert.add(mid)
             known_misid = bool(meta["rrid"] and meta["rrid"] in misid_set)
             comment_flag = bool(_COMMENT_MISID_RE.search(meta["public_comments"]))
             expected_sample = ", ".join(sorted(g["pairs"])[:5])
@@ -578,6 +646,9 @@ def run_lineage_fusion_audit(
                 {
                     "alert_type": "expected_fusion_absent",
                     "severity": "medium",
+                    "specificity": g["specificity"],
+                    "mismatch_scope": "not_detected_in_filtered_calls",
+                    "detection_status": "not_detected_in_filtered_calls",
                     "model_id": mid,
                     "cell_line_name": meta["cell_line_name"],
                     "patient_id": meta["patient_id"],
@@ -597,10 +668,13 @@ def run_lineage_fusion_audit(
                     "observed_code": meta["code"],
                     "expected_lineages": "; ".join(g["expected_lineages"]),
                     "expected_diseases": "; ".join(g["expected_diseases"]),
+                    "excluded_lineages": "; ".join(g["excluded_lineages"]),
                     "public_comments": meta["public_comments"],
                     "detail": (
-                        f"Expected canonical fusion group '{g['name']}' "
-                        f"({expected_sample}) not detected at FFPM >= {min_ffpm}"
+                        f"Expected canonical fusion group '{g['name']}' ({expected_sample}) "
+                        f"not_detected_in_filtered_calls at FFPM >= {min_ffpm} "
+                        f"(model has filtered fusion records; absence may reflect below-threshold "
+                        f"expression, assay dropout, or fusion-negative biology)"
                     ),
                 }
             )
@@ -611,13 +685,16 @@ def run_lineage_fusion_audit(
             meta = model_meta[mid]
             if not meta["rrid"] or meta["rrid"] not in misid_set:
                 continue
-            if mid in models_with_mismatch_or_absent:
+            if mid in models_with_other_alert:
                 continue
             comment_flag = bool(_COMMENT_MISID_RE.search(meta["public_comments"]))
             alerts.append(
                 {
                     "alert_type": "known_misidentified_rrid",
                     "severity": "high",
+                    "specificity": "high",
+                    "mismatch_scope": "rrid_registry",
+                    "detection_status": "not_applicable",
                     "model_id": mid,
                     "cell_line_name": meta["cell_line_name"],
                     "patient_id": meta["patient_id"],
@@ -637,6 +714,7 @@ def run_lineage_fusion_audit(
                     "observed_code": meta["code"],
                     "expected_lineages": "",
                     "expected_diseases": "",
+                    "excluded_lineages": "",
                     "public_comments": meta["public_comments"],
                     "detail": f"RRID {meta['rrid']} matches known misidentified Cellosaurus list",
                 }
@@ -649,7 +727,8 @@ def run_lineage_fusion_audit(
         type_order = {
             "lineage_mismatch": 0,
             "known_misidentified_rrid": 1,
-            "expected_fusion_absent": 2,
+            "unusual_fusion_context": 2,
+            "expected_fusion_absent": 3,
         }
         alerts_df["_sev_ord"] = alerts_df["severity"].map(sev_order).fillna(9)
         alerts_df["_type_ord"] = alerts_df["alert_type"].map(type_order).fillna(9)
@@ -664,26 +743,30 @@ def run_lineage_fusion_audit(
         )
 
     by_type: dict[str, int] = {}
+    by_scope: dict[str, int] = {}
     if not alerts_df.empty:
-        by_type = {
-            str(k): int(v) for k, v in alerts_df["alert_type"].value_counts().items()
-        }
+        by_type = {str(k): int(v) for k, v in alerts_df["alert_type"].value_counts().items()}
+        by_scope = {str(k): int(v) for k, v in alerts_df["mismatch_scope"].value_counts().items()}
 
+    models_with_fusions = int(len(profiled_models & set(model_meta)))
+    models_without_fusions = int(len(model_meta) - models_with_fusions)
     n_known_misid_flagged = int(
-        sum(
-            1
-            for meta in model_meta.values()
-            if meta["rrid"] and meta["rrid"] in misid_set
-        )
+        sum(1 for meta in model_meta.values() if meta["rrid"] and meta["rrid"] in misid_set)
     )
 
     top_mismatches: list[dict[str, Any]] = []
     if not alerts_df.empty:
-        mm = alerts_df[alerts_df["alert_type"] == "lineage_mismatch"].head(20)
+        mm = alerts_df[
+            alerts_df["alert_type"].isin({"lineage_mismatch", "unusual_fusion_context"})
+        ].head(20)
         for _, r in mm.iterrows():
             ffpm_val = r["ffpm"]
             top_mismatches.append(
                 {
+                    "alert_type": r["alert_type"],
+                    "severity": r["severity"],
+                    "specificity": r["specificity"],
+                    "mismatch_scope": r["mismatch_scope"],
                     "model_id": r["model_id"],
                     "cell_line_name": r["cell_line_name"],
                     "rrid": r["rrid"],
@@ -704,12 +787,15 @@ def run_lineage_fusion_audit(
 
     stats: dict[str, Any] = {
         "n_models_total": int(len(model_meta)),
-        "n_models_with_fusions": int(len(profiled_models & set(model_meta))),
+        "n_models_with_fusions": models_with_fusions,
+        "n_models_without_fusion_records": models_without_fusions,
         "n_catalog_groups": int(len(groups)),
         "min_ffpm": float(min_ffpm),
         "n_alerts_total": int(len(alerts_df)),
         "alerts_by_type": by_type,
+        "alerts_by_mismatch_scope": by_scope,
         "n_lineage_mismatch": int(by_type.get("lineage_mismatch", 0)),
+        "n_unusual_fusion_context": int(by_type.get("unusual_fusion_context", 0)),
         "n_expected_fusion_absent": int(by_type.get("expected_fusion_absent", 0)),
         "n_known_misidentified_rrid": n_known_misid_flagged,
         "n_paralog_folded": int(n_paralog_folded),

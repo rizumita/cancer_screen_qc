@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import warnings
+from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+logger = logging.getLogger(__name__)
+
 _ACH_RE = re.compile(r"^ACH-\d+$")
+_GENE_SYMBOL_RE = re.compile(r"^([A-Za-z0-9._-]+)")
 
 _COMPOUND_ALIAS_MAP: dict[str, str] = {
     "1s3rrsl3": "RSL3",
@@ -51,6 +56,38 @@ _CTRP_REQUIRED_COLS = [
     "dataset",
 ]
 
+_SAMPLE_TYPE_ALIASES = (
+    "SAMPLE_TYPE",
+    "sample_type",
+    "primary_or_metastasis",
+    "PrimaryOrMetastasis",
+    "growth_stage",
+    "Metastatic",
+)
+
+
+def get_default_catalog_path() -> Path:
+    """Resolve the bundled `canonical_fusions.yaml` catalog path.
+
+    Prefers package data bundled inside the wheel (`cancer_screen_qc/data/canonical_fusions.yaml`),
+    falling back to `<repo_root>/config/canonical_fusions.yaml` for editable/source checkouts.
+    """
+    try:
+        ref = resources.files("cancer_screen_qc").joinpath("data/canonical_fusions.yaml")
+        candidate = Path(str(ref))
+        if candidate.is_file():
+            return candidate
+    except (FileNotFoundError, ModuleNotFoundError, TypeError):
+        pass
+
+    repo_candidate = Path(__file__).resolve().parents[2] / "config" / "canonical_fusions.yaml"
+    if repo_candidate.is_file():
+        return repo_candidate
+
+    raise FileNotFoundError(
+        "Could not locate default canonical_fusions.yaml in package data or config/."
+    )
+
 
 def normalize_cell_name(name: object) -> str:
     """Normalize a cell-line name to lowercase alphanumeric characters only."""
@@ -74,17 +111,27 @@ def canonical_drug_name(name: object) -> str:
 
 
 def _clean_str_col(series: pd.Series) -> pd.Series:
-    return series.fillna("").astype(str).str.strip()
+    return series.astype("object").fillna("").astype(str).str.strip()
 
 
 def _parse_bool_col(series: pd.Series) -> pd.Series:
     if pd.api.types.is_bool_dtype(series):
         return series.astype("boolean")
-    low = series.astype(str).str.strip().str.lower()
+    low = series.astype("object").fillna("").astype(str).str.strip().str.lower()
     out = pd.Series(pd.NA, index=series.index, dtype="boolean")
     out = out.mask(low.isin({"true", "1", "yes", "t"}), True)
     out = out.mask(low.isin({"false", "0", "no", "f"}), False)
     return out
+
+
+def _clean_gene_symbol(raw: object) -> str:
+    if raw is None or pd.isna(raw):
+        return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    m = _GENE_SYMBOL_RE.match(s)
+    return m.group(1).upper() if m else s.upper()
 
 
 def _split_fusion_name(name: str) -> tuple[str, str, str]:
@@ -98,6 +145,57 @@ def _split_fusion_name(name: str) -> tuple[str, str, str]:
     left_u = left.strip().upper()
     right_u = right.strip().upper()
     return left_u, right_u, f"{left_u}::{right_u}"
+
+
+def _normalize_lower_limit(raw_series: pd.Series) -> tuple[pd.Series, pd.Series, str]:
+    """Normalize asymptote `lower_limit` / `E_inf` to proportion scale `[0, 1]`.
+
+    Returns `(normalized_series, raw_series_numeric, scale_label)`.
+    """
+    raw_num = pd.to_numeric(raw_series, errors="coerce")
+    vals = raw_num.to_numpy(dtype=np.float64, na_value=np.nan)
+    finite = vals[np.isfinite(vals)]
+    if finite.size == 0:
+        return raw_num, raw_num, "unknown"
+    max_val = float(np.nanmax(finite))
+    if max_val > 2.0 and max_val <= 105.0:
+        return raw_num / 100.0, raw_num, "percent_to_proportion"
+    return raw_num, raw_num, "proportion"
+
+
+def _extract_sample_type_series(df: pd.DataFrame) -> pd.Series | None:
+    lower_map = {str(c).strip().lower(): c for c in df.columns}
+    for alias in _SAMPLE_TYPE_ALIASES:
+        orig = lower_map.get(alias.lower())
+        if orig is not None:
+            cleaned = _clean_str_col(df[orig])
+            if alias.lower() == "metastatic":
+                low = cleaned.str.lower()
+                mapped = pd.Series("", index=df.index, dtype="object")
+                mapped = mapped.mask(low.isin({"true", "1", "yes", "y", "metastatic"}), "Metastatic")
+                mapped = mapped.mask(low.isin({"false", "0", "no", "n", "primary"}), "Primary")
+                other = (~low.isin({"", "true", "1", "yes", "y", "metastatic", "false", "0", "no", "n", "primary"}))
+                mapped = mapped.mask(other, cleaned)
+                return mapped
+            return cleaned
+    return None
+
+
+def _safe_exp_ln_ic50(ln_ic_series: pd.Series) -> tuple[pd.Series, pd.Series, pd.Series]:
+    """Convert `LN_IC50` to `ic50_uM` without silent `+-20` clipping.
+
+    Returns `(ic50_uM, ln_ic50_raw, ic50_overflow)`.
+    Flags `ic50_overflow=True` when `|LN_IC50| > 20`; sets `ic50_uM=NaN` only on
+    true IEEE-754 overflow (`|LN_IC50| > 709`) to avoid emitting `inf`.
+    """
+    ln_raw = pd.to_numeric(ln_ic_series, errors="coerce")
+    is_fin = np.isfinite(ln_raw)
+    overflow = (is_fin & (ln_raw.abs() > 20.0)).astype(bool)
+    safe_mask = is_fin & (ln_raw.abs() <= 709.0)
+    ic50 = pd.Series(np.nan, index=ln_raw.index, dtype="float64")
+    if safe_mask.any():
+        ic50.loc[safe_mask] = np.exp(ln_raw.loc[safe_mask])
+    return ic50, ln_raw, overflow
 
 
 def load_depmap_model(path: Path) -> pd.DataFrame:
@@ -133,24 +231,54 @@ def load_depmap_model(path: Path) -> pd.DataFrame:
 
 
 def load_depmap_fusions(path: Path) -> pd.DataFrame:
-    """Load DepMap `OmicsFusionFiltered.csv` and add parsed fusion partner columns."""
+    """Load DepMap `OmicsFusionFiltered.csv` and add parsed fusion partner columns.
+
+    Supports either `FusionName` or fallback `LeftGene`/`RightGene` columns.
+    """
     p = Path(path)
     df = pd.read_csv(p, low_memory=False)
     df.columns = [str(c).strip() for c in df.columns]
-    for req in ("ModelID", "FusionName"):
-        if req not in df.columns:
-            raise ValueError(f"DepMap fusion file missing required '{req}' column: {p}")
+    if "ModelID" not in df.columns:
+        raise ValueError(f"DepMap fusion file missing required 'ModelID' column: {p}")
+
+    has_fusion_name = "FusionName" in df.columns
+    has_left_right = "LeftGene" in df.columns and "RightGene" in df.columns
+    if not has_fusion_name and not has_left_right:
+        raise ValueError(
+            f"DepMap fusion file missing required 'FusionName' (or 'LeftGene'/'RightGene') column: {p}"
+        )
 
     df["ModelID"] = _clean_str_col(df["ModelID"])
-    df["FusionName"] = _clean_str_col(df["FusionName"])
     for num_col in ("FFPM", "JunctionReadCount", "SpanningFragCount"):
         if num_col in df.columns:
             df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
 
-    parsed = df["FusionName"].map(_split_fusion_name)
-    df["left_gene"] = parsed.map(lambda x: x[0])
-    df["right_gene"] = parsed.map(lambda x: x[1])
-    df["fusion_key"] = parsed.map(lambda x: x[2])
+    if has_fusion_name:
+        df["FusionName"] = _clean_str_col(df["FusionName"])
+        parsed = df["FusionName"].map(_split_fusion_name)
+        left_s = parsed.map(lambda x: x[0])
+        right_s = parsed.map(lambda x: x[1])
+        key_s = parsed.map(lambda x: x[2])
+        if has_left_right:
+            fallback_left = df["LeftGene"].map(_clean_gene_symbol)
+            fallback_right = df["RightGene"].map(_clean_gene_symbol)
+            use_fb = (left_s == "") & (right_s == "") & (fallback_left != "") & (fallback_right != "")
+            left_s = left_s.mask(use_fb, fallback_left)
+            right_s = right_s.mask(use_fb, fallback_right)
+            key_s = key_s.mask(use_fb, fallback_left + "::" + fallback_right)
+    else:
+        left_s = df["LeftGene"].map(_clean_gene_symbol)
+        right_s = df["RightGene"].map(_clean_gene_symbol)
+        key_s = pd.Series(
+            [f"{l}::{r}" if (l and r) else (l or r) for l, r in zip(left_s, right_s)],
+            index=df.index,
+            dtype="object",
+        )
+        df["FusionName"] = key_s
+
+    df["left_gene"] = left_s
+    df["right_gene"] = right_s
+    df["fusion_key"] = key_s
     df = df[df["ModelID"] != ""].reset_index(drop=True)
     return df
 
@@ -176,6 +304,14 @@ def load_prism_secondary(path: Path) -> pd.DataFrame:
         if num_col in df.columns:
             df[num_col] = pd.to_numeric(df[num_col], errors="coerce")
 
+    if "lower_limit" in df.columns:
+        df["lower_limit_raw"] = df["lower_limit"]
+        df["lower_limit_scale"] = "proportion"
+
+    if "auc" in df.columns:
+        df["auc_raw"] = df["auc"]
+        df["auc_scale"] = "normalized_0_1"
+
     if "passed_str_profiling" in df.columns:
         df["passed_str_profiling"] = _parse_bool_col(df["passed_str_profiling"])
 
@@ -191,27 +327,41 @@ def load_prism_secondary(path: Path) -> pd.DataFrame:
     return df.reset_index(drop=True)
 
 
-def load_prism_primary_ids(path: Path, model_ids: set[str] | None = None) -> set[str]:
-    """Return pre-dedup measured ModelIDs (>=1 finite non-NaN value) in a PRISM Primary matrix.
+def load_prism_primary_summary(
+    path: Path, model_ids: set[str] | None = None
+) -> dict[str, Any]:
+    """Summarize measured ModelIDs (>=1 finite non-NaN value) in a PRISM Primary matrix.
 
-    Automatically detects `features_x_models` vs `models_x_features` orientation.
+    Returns dict with keys: `measured_ids`, `matched_ids`, `unmatched_ids`,
+    `n_measured_total`, `n_matched_to_model`, and `orientation`.
     """
     p = Path(path)
     df = pd.read_csv(p, index_col=0, low_memory=False)
     col_labels = pd.Index([str(c).strip() for c in df.columns])
     row_labels = pd.Index([str(r).strip() for r in df.index])
 
-    if model_ids is not None:
-        target_set = {str(m).strip() for m in model_ids if str(m).strip()}
+    target_set = (
+        {str(m).strip() for m in model_ids if str(m).strip()}
+        if model_ids is not None
+        else None
+    )
+
+    if target_set is not None:
         col_matches = int(col_labels.isin(target_set).sum())
         row_matches = int(row_labels.isin(target_set).sum())
     else:
         col_matches = int(sum(1 for c in col_labels if _ACH_RE.match(c)))
         row_matches = int(sum(1 for r in row_labels if _ACH_RE.match(r)))
-        target_set = None
 
     if col_matches == 0 and row_matches == 0:
-        return set()
+        return {
+            "measured_ids": set(),
+            "matched_ids": set(),
+            "unmatched_ids": set(),
+            "n_measured_total": 0,
+            "n_matched_to_model": 0,
+            "orientation": "unknown",
+        }
 
     df.columns = col_labels
     df.index = row_labels
@@ -219,28 +369,56 @@ def load_prism_primary_ids(path: Path, model_ids: set[str] | None = None) -> set
     finite_mask = np.isfinite(num_df.to_numpy(dtype=np.float64, na_value=np.nan))
 
     if col_matches >= row_matches:
-        # features_x_models: columns are ModelIDs
+        orientation = "features_x_models"
         has_val = finite_mask.any(axis=0)
-        measured = [c for c, ok in zip(col_labels, has_val) if ok]
+        measured_raw = [c for c, ok in zip(col_labels, has_val) if ok]
     else:
-        # models_x_features: rows are ModelIDs
+        orientation = "models_x_features"
         has_val = finite_mask.any(axis=1)
-        measured = [r for r, ok in zip(row_labels, has_val) if ok]
+        measured_raw = [r for r, ok in zip(row_labels, has_val) if ok]
 
     if target_set is not None:
-        return {m for m in measured if m in target_set}
-    return {m for m in measured if _ACH_RE.match(m)}
+        measured_ids = {m for m in measured_raw if _ACH_RE.match(m) or m in target_set}
+        matched_ids = measured_ids & target_set
+        unmatched_ids = measured_ids - target_set
+    else:
+        measured_ids = {m for m in measured_raw if _ACH_RE.match(m)}
+        matched_ids = set(measured_ids)
+        unmatched_ids = set()
+
+    return {
+        "measured_ids": measured_ids,
+        "matched_ids": matched_ids,
+        "unmatched_ids": unmatched_ids,
+        "n_measured_total": len(measured_ids),
+        "n_matched_to_model": len(matched_ids),
+        "orientation": orientation,
+    }
 
 
-def load_gdsc_table(path: Path, dataset_label: str = "GDSC") -> pd.DataFrame:
-    """Load GDSC fitted dose-response table (`.xlsx`, `.xls`, `.csv`, `.tsv`, `.txt`).
+def load_prism_primary_ids(path: Path, model_ids: set[str] | None = None) -> set[str]:
+    """Return pre-dedup measured ModelIDs (>=1 finite non-NaN value) in a PRISM Primary matrix.
 
-    Retains rows with missing or out-of-range `auc` so curve sanity and overlap
-    audits can inspect them explicitly.
+    Automatically detects `features_x_models` vs `models_x_features` orientation.
+    """
+    summary = load_prism_primary_summary(path, model_ids=model_ids)
+    return set(summary["matched_ids"])
+
+
+def load_gdsc_table(path: Path, dataset_label: str | None = None) -> pd.DataFrame:
+    """Load GDSC fitted dose-response table (`.xlsx`, `.csv`, `.tsv`, `.txt`).
+
+    Auto-detects `GDSC1` / `GDSC2` from the `DATASET` column when `dataset_label`
+    is `None`; logs a warning if an explicit `dataset_label` contradicts `DATASET`.
+    Rejects legacy `.xls` explicitly.
     """
     p = Path(path)
     suf = p.suffix.lower()
-    if suf in {".xlsx", ".xls"}:
+    if suf == ".xls":
+        raise ValueError(
+            f"Legacy .xls format is not supported for GDSC input ({p}); convert to .xlsx or .csv."
+        )
+    if suf == ".xlsx":
         df = pd.read_excel(p, engine="openpyxl")
     elif suf in {".csv", ".tsv", ".txt"}:
         sep = "\t" if suf in {".tsv", ".txt"} else ","
@@ -257,6 +435,24 @@ def load_gdsc_table(path: Path, dataset_label: str = "GDSC") -> pd.DataFrame:
         orig = upper_map.get(name)
         return df[orig] if orig is not None else None
 
+    s_dataset = _get_col("DATASET")
+    if s_dataset is not None:
+        detected = _clean_str_col(s_dataset)
+        unique_detected = sorted({v for v in detected.unique() if v})
+        if dataset_label is None:
+            ds_col = detected.mask(detected == "", "GDSC")
+        else:
+            if unique_detected and any(v.upper() != dataset_label.strip().upper() for v in unique_detected):
+                logger.warning(
+                    "Explicit dataset_label=%r contradicts DATASET column values %s in %s",
+                    dataset_label,
+                    unique_detected,
+                    p,
+                )
+            ds_col = pd.Series(dataset_label, index=df.index, dtype="object")
+    else:
+        ds_col = pd.Series(dataset_label if dataset_label is not None else "GDSC", index=df.index, dtype="object")
+
     s_sanger = _get_col("SANGER_MODEL_ID")
     s_cosmic = _get_col("COSMIC_ID")
     s_cell = _get_col("CELL_LINE_NAME")
@@ -265,16 +461,17 @@ def load_gdsc_table(path: Path, dataset_label: str = "GDSC") -> pd.DataFrame:
     s_ln_ic50 = _get_col("LN_IC50")
     s_ic50 = _get_col("IC50_UM")
 
+    ln_ic50_raw: pd.Series | None = None
+    ic50_overflow: pd.Series | None = None
     if s_ln_ic50 is not None:
-        ln_ic = pd.to_numeric(s_ln_ic50, errors="coerce")
-        ic50_uM = np.exp(ln_ic.clip(-20.0, 20.0))
-        ic50_uM = ic50_uM.where(np.isfinite(ln_ic), np.nan)
+        ic50_uM, ln_ic50_raw, ic50_overflow = _safe_exp_ln_ic50(s_ln_ic50)
     elif s_ic50 is not None:
         ic50_uM = pd.to_numeric(s_ic50, errors="coerce")
     else:
         ic50_uM = pd.Series(np.nan, index=df.index, dtype="float64")
 
-    source_drug = _clean_str_col(s_drug) if s_drug is not None else pd.Series("", index=df.index)
+    auc_num = pd.to_numeric(s_auc, errors="coerce") if s_auc is not None else pd.Series(np.nan, index=df.index, dtype="float64")
+    source_drug = _clean_str_col(s_drug) if s_drug is not None else pd.Series("", index=df.index, dtype="object")
     out = pd.DataFrame(
         {
             "sanger_model_id": _clean_str_col(s_sanger) if s_sanger is not None else "",
@@ -282,15 +479,26 @@ def load_gdsc_table(path: Path, dataset_label: str = "GDSC") -> pd.DataFrame:
             "cell_line_name": _clean_str_col(s_cell) if s_cell is not None else "",
             "drug_name": source_drug.map(canonical_drug_name),
             "source_drug_name": source_drug,
-            "auc": pd.to_numeric(s_auc, errors="coerce") if s_auc is not None else np.nan,
+            "auc": auc_num,
+            "auc_raw": auc_num,
+            "auc_scale": "normalized_0_1",
             "ic50_uM": ic50_uM,
-            "dataset": dataset_label,
+            "dataset": ds_col,
         }
     )
+
+    if ln_ic50_raw is not None and ic50_overflow is not None:
+        out["ln_ic50_raw"] = ln_ic50_raw
+        out["ic50_overflow"] = ic50_overflow
 
     s_tcga = _get_col("TCGA_DESC")
     if s_tcga is not None:
         out["source_disease"] = _clean_str_col(s_tcga)
+
+    s_sample_type = _extract_sample_type_series(df)
+    if s_sample_type is not None:
+        out["source_sample_type"] = s_sample_type
+
     for src, dst in (("RMSE", "rmse"), ("MIN_CONC", "min_conc"), ("MAX_CONC", "max_conc")):
         col_s = _get_col(src)
         if col_s is not None:
@@ -319,72 +527,94 @@ def _load_ctrp_rds(path: Path) -> pd.DataFrame:
     joined = sens_info[info_cols].join(sens_prof, how="inner")
 
     if "aac_recomputed" in joined.columns:
-        aac = pd.to_numeric(joined["aac_recomputed"], errors="coerce")
-        auc = 1.0 - aac
+        aac_raw = pd.to_numeric(joined["aac_recomputed"], errors="coerce")
+        auc = 1.0 - aac_raw
+        auc_raw = aac_raw
+        auc_scale = "normalized_0_1"
     elif "aac_published" in joined.columns:
         aac_pub = pd.to_numeric(joined["aac_published"], errors="coerce")
         valid_aac = aac_pub.dropna()
         scale = 100.0 if (not valid_aac.empty and float(valid_aac.quantile(0.99)) > 2.0) else 1.0
         auc = 1.0 - (aac_pub / scale)
+        auc_raw = aac_pub
+        auc_scale = "normalized_0_1"
     else:
         raise ValueError(f"CTRP .rds missing 'aac_recomputed' and 'aac_published' columns: {path}")
 
-    ic50_col = (
-        "ic50_recomputed"
-        if "ic50_recomputed" in joined.columns
-        else ("ec50_published" if "ec50_published" in joined.columns else None)
-    )
-    if ic50_col is not None:
-        ic50_uM = pd.to_numeric(joined[ic50_col], errors="coerce")
+    # Strictly separate IC50 from EC50 (never fall back from IC50 to EC50)
+    if "ic50_recomputed" in joined.columns:
+        ic50_uM = pd.to_numeric(joined["ic50_recomputed"], errors="coerce")
         ic50_uM = ic50_uM.where(np.isfinite(ic50_uM) & (ic50_uM > 0), np.nan)
     else:
         ic50_uM = pd.Series(np.nan, index=joined.index, dtype="float64")
 
+    ec50_col = "ec50_published" if "ec50_published" in joined.columns else ("EC50" if "EC50" in joined.columns else None)
+    if ec50_col is not None:
+        ec50_uM = pd.to_numeric(joined[ec50_col], errors="coerce")
+        ec50_uM = ec50_uM.where(np.isfinite(ec50_uM) & (ec50_uM > 0), np.nan)
+    else:
+        ec50_uM = pd.Series(np.nan, index=joined.index, dtype="float64")
+
     cell_meta = cell_df.copy()
     if "cellid" in cell_meta.columns:
-        cell_meta["cellid"] = cell_meta["cellid"].astype(str)
+        cell_meta["cellid"] = _clean_str_col(cell_meta["cellid"])
     else:
-        cell_meta["cellid"] = cell_meta.index.astype(str)
+        cell_meta["cellid"] = cell_meta.index.astype(str).str.strip()
     cell_meta = cell_meta.drop_duplicates(subset=["cellid"], keep="first").set_index("cellid")
 
-    cid = joined["cellid"].astype(str)
+    cid = _clean_str_col(joined["cellid"])
     name_col = "ccl_name" if "ccl_name" in cell_meta.columns else None
     rrid_col = "Cellosaurus.Accession.id" if "Cellosaurus.Accession.id" in cell_meta.columns else None
-    tissue_col = "tissueid" if "tissueid" in cell_meta.columns else (
-        "ccle_primary_site" if "ccle_primary_site" in cell_meta.columns else None
+    tissue_col = (
+        "tissueid"
+        if "tissueid" in cell_meta.columns
+        else ("ccle_primary_site" if "ccle_primary_site" in cell_meta.columns else None)
     )
-    disease_col = "Cellosaurus.Disease.Type" if "Cellosaurus.Disease.Type" in cell_meta.columns else (
-        "ccle_primary_hist" if "ccle_primary_hist" in cell_meta.columns else None
+    disease_col = (
+        "Cellosaurus.Disease.Type"
+        if "Cellosaurus.Disease.Type" in cell_meta.columns
+        else ("ccle_primary_hist" if "ccle_primary_hist" in cell_meta.columns else None)
     )
 
-    source_drug = joined["drugid"].astype(str).str.strip()
+    source_drug = _clean_str_col(joined["drugid"])
     out = pd.DataFrame(
         {
             "cell_line_name": (
-                cell_meta[name_col].reindex(cid).fillna(cid).astype(str).str.strip().to_numpy()
+                cell_meta[name_col].reindex(cid).astype("object").fillna(cid).astype(str).str.strip().to_numpy()
                 if name_col is not None
                 else cid.to_numpy()
             ),
             "rrid": (
-                cell_meta[rrid_col].reindex(cid).fillna("").astype(str).str.strip().to_numpy()
+                _clean_str_col(cell_meta[rrid_col].reindex(cid)).to_numpy()
                 if rrid_col is not None
                 else ""
             ),
             "source_drug_name": source_drug.to_numpy(),
             "drug_name": source_drug.map(canonical_drug_name).to_numpy(),
             "auc": auc.to_numpy(dtype=np.float64),
+            "auc_raw": auc_raw.to_numpy(dtype=np.float64),
+            "auc_scale": auc_scale,
             "ic50_uM": ic50_uM.to_numpy(dtype=np.float64),
+            "ec50_uM": ec50_uM.to_numpy(dtype=np.float64),
             "dataset": "CTRPv2",
         }
     )
     if tissue_col is not None:
-        out["source_tissue"] = cell_meta[tissue_col].reindex(cid).fillna("").astype(str).str.strip().to_numpy()
+        out["source_tissue"] = _clean_str_col(cell_meta[tissue_col].reindex(cid)).to_numpy()
     if disease_col is not None:
-        out["source_disease"] = cell_meta[disease_col].reindex(cid).fillna("").astype(str).str.strip().to_numpy()
+        out["source_disease"] = _clean_str_col(cell_meta[disease_col].reindex(cid)).to_numpy()
+
+    meta_sample_type = _extract_sample_type_series(cell_meta)
+    if meta_sample_type is not None:
+        out["source_sample_type"] = _clean_str_col(meta_sample_type.reindex(cid)).to_numpy()
+
     if "HS" in joined.columns:
         out["hill_slope"] = pd.to_numeric(joined["HS"], errors="coerce").to_numpy(dtype=np.float64)
     if "E_inf" in joined.columns:
-        out["lower_limit"] = pd.to_numeric(joined["E_inf"], errors="coerce").to_numpy(dtype=np.float64)
+        norm_ll, raw_ll, ll_scale = _normalize_lower_limit(joined["E_inf"])
+        out["lower_limit_raw"] = raw_ll.to_numpy(dtype=np.float64)
+        out["lower_limit"] = norm_ll.to_numpy(dtype=np.float64)
+        out["lower_limit_scale"] = ll_scale
     if "chosen.min.range" in joined.columns:
         out["min_conc"] = pd.to_numeric(joined["chosen.min.range"], errors="coerce").to_numpy(dtype=np.float64)
     if "chosen.max.range" in joined.columns:
@@ -422,6 +652,9 @@ def _load_ctrp_flat(curves_path: Path, meta_dir: Path | None = None) -> pd.DataF
                             "ccle_primary_site",
                             "ccle_primary_hist",
                             "ccle_hist_subtype_1",
+                            "sample_type",
+                            "primary_or_metastasis",
+                            "growth_stage",
                         )
                         if c in cell_df.columns
                     ]
@@ -438,37 +671,56 @@ def _load_ctrp_flat(curves_path: Path, meta_dir: Path | None = None) -> pd.DataF
 
         lower_map = {str(c).strip().lower(): c for c in df.columns}
 
-    def _pick(*candidates: str) -> pd.Series | None:
+    def _pick(*candidates: str) -> tuple[str | None, pd.Series | None]:
         for cand in candidates:
             orig = lower_map.get(cand.lower())
             if orig is not None:
-                return df[orig]
-        return None
+                return cand.lower(), df[orig]
+        return None, None
 
-    cell_s = _pick("ccl_name", "cell_line_name", "cell_line", "cellid")
-    drug_s = _pick("cpd_name", "drug_name", "drugid", "master_cpd_id")
-    rrid_s = _pick("rrid", "cellosaurus_id", "Cellosaurus.Accession.id")
-    auc_s = _pick("auc", "area_under_curve")
-    aac_s = _pick("aac", "aac_recomputed")
-    ic50_s = _pick("ic50_um", "apparent_ec50_umol", "ec50_um", "ic50")
-    tissue_s = _pick("ccle_primary_site", "tissueid", "source_tissue")
-    disease_s = _pick("ccle_primary_hist", "source_disease")
+    _, cell_s = _pick("ccl_name", "cell_line_name", "cell_line", "cellid")
+    _, drug_s = _pick("cpd_name", "drug_name", "drugid", "master_cpd_id")
+    _, rrid_s = _pick("rrid", "cellosaurus_id", "Cellosaurus.Accession.id")
+    auc_key, auc_s = _pick("auc", "area_under_curve")
+    _, aac_s = _pick("aac", "aac_recomputed")
+    _, ic50_s = _pick("ic50_um", "ic50")
+    _, ec50_s = _pick("apparent_ec50_umol", "ec50_um", "ec50")
+    _, tissue_s = _pick("ccle_primary_site", "tissueid", "source_tissue")
+    _, disease_s = _pick("ccle_primary_hist", "source_disease")
+    _, lower_s = _pick("e_inf", "lower_limit")
 
     if auc_s is not None:
-        auc = pd.to_numeric(auc_s, errors="coerce")
+        auc_raw = pd.to_numeric(auc_s, errors="coerce")
+        auc = auc_raw
+        fin_auc = auc_raw.to_numpy(dtype=np.float64, na_value=np.nan)
+        fin_auc = fin_auc[np.isfinite(fin_auc)]
+        if auc_key == "area_under_curve" or (fin_auc.size > 0 and float(np.nanmax(fin_auc)) > 2.5):
+            auc_scale = "raw_ctd2_unnormalized"
+        else:
+            auc_scale = "normalized_0_1"
     elif aac_s is not None:
-        auc = 1.0 - pd.to_numeric(aac_s, errors="coerce")
+        auc_raw = pd.to_numeric(aac_s, errors="coerce")
+        auc = 1.0 - auc_raw
+        auc_scale = "normalized_0_1"
     else:
-        auc = pd.Series(np.nan, index=df.index, dtype="float64")
+        auc_raw = pd.Series(np.nan, index=df.index, dtype="float64")
+        auc = auc_raw
+        auc_scale = "unknown"
 
-    source_drug = _clean_str_col(drug_s) if drug_s is not None else pd.Series("", index=df.index)
+    ic50_uM = pd.to_numeric(ic50_s, errors="coerce") if ic50_s is not None else pd.Series(np.nan, index=df.index, dtype="float64")
+    ec50_uM = pd.to_numeric(ec50_s, errors="coerce") if ec50_s is not None else pd.Series(np.nan, index=df.index, dtype="float64")
+
+    source_drug = _clean_str_col(drug_s) if drug_s is not None else pd.Series("", index=df.index, dtype="object")
     out = pd.DataFrame(
         {
             "cell_line_name": _clean_str_col(cell_s) if cell_s is not None else "",
             "drug_name": source_drug.map(canonical_drug_name),
             "source_drug_name": source_drug,
             "auc": auc,
-            "ic50_uM": pd.to_numeric(ic50_s, errors="coerce") if ic50_s is not None else np.nan,
+            "auc_raw": auc_raw,
+            "auc_scale": auc_scale,
+            "ic50_uM": ic50_uM,
+            "ec50_uM": ec50_uM,
             "dataset": "CTRPv2",
         }
     )
@@ -478,6 +730,14 @@ def _load_ctrp_flat(curves_path: Path, meta_dir: Path | None = None) -> pd.DataF
         out["source_tissue"] = _clean_str_col(tissue_s)
     if disease_s is not None:
         out["source_disease"] = _clean_str_col(disease_s)
+    sample_type_s = _extract_sample_type_series(df)
+    if sample_type_s is not None:
+        out["source_sample_type"] = sample_type_s
+    if lower_s is not None:
+        norm_ll, raw_ll, ll_scale = _normalize_lower_limit(lower_s)
+        out["lower_limit_raw"] = raw_ll
+        out["lower_limit"] = norm_ll
+        out["lower_limit_scale"] = ll_scale
     return out.reset_index(drop=True)
 
 
@@ -499,114 +759,179 @@ def load_ctrp_table(path: Path) -> pd.DataFrame:
 
 
 def map_to_depmap(df: pd.DataFrame, model_df: pd.DataFrame) -> pd.DataFrame:
-    """Deterministically map external cell-line rows to DepMap `ModelID`.
+    """Deterministically and row-order-invariantly map external rows to DepMap `ModelID`.
 
     Priority: `SangerModelID` -> `COSMICID` -> `RRID` -> `StrippedCellLineName`.
-    Adds `ModelID` and `map_method` columns to a copy of `df`.
+    Duplicate keys in `model_df` are never resolved by input row order:
+    - First tries secondary identifiers on the same row to resolve unambiguously.
+    - If remaining candidates share a single non-empty `PatientID`, picks the
+      lowest sorted `ModelID` with `map_method = "<id>_patient_tied"`.
+    - If candidates span multiple `PatientID`s (or blank `PatientID`), leaves
+      `ModelID = ""`, sets `map_method = "ambiguous_<id>"`, and populates
+      `ambiguous_candidates` (`;` joined sorted IDs).
     """
     out = df.copy()
     if out.empty:
         out["ModelID"] = pd.Series(dtype="object")
         out["map_method"] = pd.Series(dtype="object")
+        out["ambiguous_candidates"] = pd.Series(dtype="object")
         return out
     if model_df.empty:
         out["ModelID"] = ""
         out["map_method"] = "unmapped"
+        out["ambiguous_candidates"] = ""
         return out
 
     m = model_df.copy()
     m["ModelID"] = _clean_str_col(m["ModelID"])
     m = m[m["ModelID"] != ""].drop_duplicates(subset=["ModelID"], keep="first")
 
-    def _build_str_lookup(col_name: str, *, upper: bool = True) -> dict[str, str]:
+    patient_by_model: dict[str, str] = {}
+    if "PatientID" in m.columns:
+        for mid, pid in zip(m["ModelID"], _clean_str_col(m["PatientID"])):
+            patient_by_model[mid] = pid
+    else:
+        for mid in m["ModelID"]:
+            patient_by_model[mid] = ""
+
+    def _build_multi_str_lookup(col_name: str) -> dict[str, tuple[str, ...]]:
         if col_name not in m.columns:
             return {}
-        lookup: dict[str, str] = {}
-        for mid, val in zip(m["ModelID"], m[col_name]):
-            if pd.isna(val):
+        buckets: dict[str, set[str]] = {}
+        for mid, val in zip(m["ModelID"], _clean_str_col(m[col_name])):
+            if not val:
                 continue
-            s = str(val).strip()
-            if not s:
-                continue
-            key = s.upper() if upper else s
-            if key not in lookup:
-                lookup[key] = mid
-        return lookup
+            key = val.upper()
+            buckets.setdefault(key, set()).add(mid)
+        return {k: tuple(sorted(v)) for k, v in buckets.items()}
 
-    sanger_lookup = _build_str_lookup("SangerModelID", upper=True)
-    rrid_lookup = _build_str_lookup("RRID", upper=True)
+    sanger_lookup = _build_multi_str_lookup("SangerModelID")
+    rrid_lookup = _build_multi_str_lookup("RRID")
 
-    cosmic_lookup: dict[int, str] = {}
+    cosmic_buckets: dict[int, set[str]] = {}
     if "COSMICID" in m.columns:
         cosmic_vals = pd.to_numeric(m["COSMICID"], errors="coerce")
         for mid, val in zip(m["ModelID"], cosmic_vals):
             if pd.notna(val) and np.isfinite(val):
-                key = int(val)
-                if key not in cosmic_lookup:
-                    cosmic_lookup[key] = mid
+                cosmic_buckets.setdefault(int(val), set()).add(mid)
+    cosmic_lookup: dict[int, tuple[str, ...]] = {
+        k: tuple(sorted(v)) for k, v in cosmic_buckets.items()
+    }
 
-    name_lookup: dict[str, str] = {}
+    name_buckets: dict[str, set[str]] = {}
     for col_name in ("StrippedCellLineName", "CellLineName", "CCLEName"):
         if col_name not in m.columns:
             continue
-        for mid, val in zip(m["ModelID"], m[col_name]):
-            if pd.isna(val):
+        for mid, raw_s in zip(m["ModelID"], _clean_str_col(m[col_name])):
+            if not raw_s:
                 continue
-            raw = str(val).strip()
-            if col_name == "CCLEName" and "_" in raw:
-                raw = raw.split("_", 1)[0]
-            key = normalize_cell_name(raw)
-            if key and key not in name_lookup:
-                name_lookup[key] = mid
+            tok = raw_s.split("_", 1)[0] if (col_name == "CCLEName" and "_" in raw_s) else raw_s
+            key = normalize_cell_name(tok)
+            if key:
+                name_buckets.setdefault(key, set()).add(mid)
+    name_lookup: dict[str, tuple[str, ...]] = {
+        k: tuple(sorted(v)) for k, v in name_buckets.items()
+    }
 
-    mapped_id = pd.Series("", index=out.index, dtype="object")
-    map_method = pd.Series("unmapped", index=out.index, dtype="object")
+    lower_cols = {str(c).lower(): c for c in out.columns}
 
     def _find_col(*candidates: str) -> str | None:
-        lower_cols = {str(c).lower(): c for c in out.columns}
         for cand in candidates:
             if cand.lower() in lower_cols:
                 return lower_cols[cand.lower()]
         return None
 
-    # 1. SangerModelID
-    col = _find_col("SangerModelID", "sanger_model_id")
-    if col is not None and sanger_lookup:
-        keys = _clean_str_col(out[col]).str.upper()
-        hit = keys.map(sanger_lookup)
-        mask = (mapped_id == "") & hit.notna()
-        mapped_id = mapped_id.mask(mask, hit)
-        map_method = map_method.mask(mask, "SangerModelID")
+    col_sanger = _find_col("SangerModelID", "sanger_model_id")
+    col_cosmic = _find_col("COSMICID", "cosmic_id")
+    col_rrid = _find_col("RRID", "rrid")
+    col_name = _find_col(
+        "StrippedCellLineName",
+        "stripped_cell_line_name",
+        "cell_line_name",
+        "CellLineName",
+        "ccl_name",
+    )
 
-    # 2. COSMICID
-    col = _find_col("COSMICID", "cosmic_id")
-    if col is not None and cosmic_lookup:
-        nums = pd.to_numeric(out[col], errors="coerce")
-        hit = nums.map(lambda v: cosmic_lookup.get(int(v)) if pd.notna(v) and np.isfinite(v) else None)
-        mask = (mapped_id == "") & hit.notna()
-        mapped_id = mapped_id.mask(mask, hit)
-        map_method = map_method.mask(mask, "COSMICID")
+    sanger_keys = (
+        _clean_str_col(out[col_sanger]).str.upper().to_numpy()
+        if col_sanger is not None and sanger_lookup
+        else np.full(len(out), "", dtype=object)
+    )
+    if col_cosmic is not None and cosmic_lookup:
+        cosmic_nums = pd.to_numeric(out[col_cosmic], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
+        cosmic_keys = np.array(
+            [int(v) if np.isfinite(v) else None for v in cosmic_nums], dtype=object
+        )
+    else:
+        cosmic_keys = np.full(len(out), None, dtype=object)
+    rrid_keys = (
+        _clean_str_col(out[col_rrid]).str.upper().to_numpy()
+        if col_rrid is not None and rrid_lookup
+        else np.full(len(out), "", dtype=object)
+    )
+    name_keys = (
+        out[col_name].map(normalize_cell_name).to_numpy(dtype=object)
+        if col_name is not None and name_lookup
+        else np.full(len(out), "", dtype=object)
+    )
 
-    # 3. RRID
-    col = _find_col("RRID", "rrid")
-    if col is not None and rrid_lookup:
-        keys = _clean_str_col(out[col]).str.upper()
-        hit = keys.map(rrid_lookup)
-        mask = (mapped_id == "") & hit.notna()
-        mapped_id = mapped_id.mask(mask, hit)
-        map_method = map_method.mask(mask, "RRID")
+    def _is_single_patient(cands: tuple[str, ...]) -> bool:
+        pids = {patient_by_model.get(c, "") for c in cands}
+        return len(pids) == 1 and "" not in pids
 
-    # 4. StrippedCellLineName
-    col = _find_col("StrippedCellLineName", "stripped_cell_line_name", "cell_line_name", "CellLineName", "ccl_name")
-    if col is not None and name_lookup:
-        keys = out[col].map(normalize_cell_name)
-        hit = keys.map(name_lookup)
-        mask = (mapped_id == "") & hit.notna()
-        mapped_id = mapped_id.mask(mask, hit)
-        map_method = map_method.mask(mask, "StrippedCellLineName")
+    def _resolve_tuple(sk: str, ck: int | None, rk: str, nk: str) -> tuple[str, str, str]:
+        checks: list[tuple[str, tuple[str, ...]]] = []
+        if sk and sk in sanger_lookup:
+            checks.append(("SangerModelID", sanger_lookup[sk]))
+        if ck is not None and ck in cosmic_lookup:
+            checks.append(("COSMICID", cosmic_lookup[ck]))
+        if rk and rk in rrid_lookup:
+            checks.append(("RRID", rrid_lookup[rk]))
+        if nk and nk in name_lookup:
+            checks.append(("StrippedCellLineName", name_lookup[nk]))
 
-    out["ModelID"] = mapped_id.astype(str)
-    out["map_method"] = map_method.astype(str)
+        if not checks:
+            return "", "unmapped", ""
+
+        primary_label, primary_cands = checks[0]
+        if len(primary_cands) == 1:
+            return primary_cands[0], primary_label, ""
+
+        # Narrow primary candidates using secondary identifiers on the same row.
+        narrowed = set(primary_cands)
+        narrowing_label = primary_label
+        for label, cands in checks[1:]:
+            inter = narrowed.intersection(cands)
+            if inter and len(inter) < len(narrowed):
+                narrowed = inter
+                narrowing_label = label
+            if len(narrowed) == 1:
+                return next(iter(narrowed)), narrowing_label, ""
+
+        sorted_narrowed = tuple(sorted(narrowed))
+        if _is_single_patient(sorted_narrowed):
+            return sorted_narrowed[0], f"{narrowing_label}_patient_tied", ""
+
+        return "", f"ambiguous_{primary_label}", ";".join(primary_cands)
+
+    # Memoize over unique key tuples for speed on large screens (CTRP/GDSC)
+    cache: dict[tuple[str, int | None, str, str], tuple[str, str, str]] = {}
+    n_rows = len(out)
+    mapped_ids = np.empty(n_rows, dtype=object)
+    map_methods = np.empty(n_rows, dtype=object)
+    ambig_cands = np.empty(n_rows, dtype=object)
+
+    for i in range(n_rows):
+        key_tuple = (sanger_keys[i], cosmic_keys[i], rrid_keys[i], name_keys[i])
+        res = cache.get(key_tuple)
+        if res is None:
+            res = _resolve_tuple(*key_tuple)
+            cache[key_tuple] = res
+        mapped_ids[i], map_methods[i], ambig_cands[i] = res
+
+    out["ModelID"] = mapped_ids
+    out["map_method"] = map_methods
+    out["ambiguous_candidates"] = ambig_cands
     return out
 
 

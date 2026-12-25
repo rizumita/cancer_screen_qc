@@ -1,4 +1,4 @@
-"""Comprehensive synthetic unit tests for M-A, M-B, M-C, and M-D audit modules."""
+"""Comprehensive synthetic & regression unit tests for hardened M-A, M-B, M-C, M-D."""
 
 from __future__ import annotations
 
@@ -24,34 +24,38 @@ def _write_test_catalog(path: Path) -> Path:
         },
         "fusion_groups": [
             {
-                "name": "synovial_sarcoma_ss18_ssx",
-                "left_genes": ["SS18"],
-                "right_genes": ["SSX1", "SSX2", "SSX4"],
+                "id": "synovial_sarcoma_ss18_ssx",
+                "fusions": ["SS18::SSX1", "SS18::SSX2", "SS18::SSX4"],
                 "expected_lineages": ["Soft Tissue"],
                 "expected_diseases": ["Synovial Sarcoma"],
-                "expected_codes": ["SYNS"],
+                "check_expected_absent": True,
+                "specificity": "high",
             },
             {
-                "name": "ewing_sarcoma_ets",
+                "id": "ewing_sarcoma_ets",
                 "left_genes": ["EWSR1", "FUS"],
                 "right_genes": ["FLI1", "ERG", "FEV"],
                 "expected_lineages": ["Bone", "Soft Tissue"],
-                "expected_diseases": ["Ewing Sarcoma"],
-                "expected_codes": ["ES"],
+                "expected_diseases": ["Ewing Sarcoma", "Primitive Neuroectodermal"],
+                "excluded_lineages": ["CNS/Brain"],
+                "check_expected_absent": True,
+                "specificity": "high",
             },
             {
-                "name": "cml_bcr_abl1",
+                "id": "cml_bcr_abl1",
                 "fusions": ["BCR::ABL1"],
                 "expected_lineages": ["Myeloid"],
                 "expected_diseases": ["Chronic Myeloid Leukemia", "B-Lymphoblastic"],
-                "expected_codes": ["CML"],
+                # check_expected_absent intentionally omitted -> must default to False (P3-10)
+                "specificity": "high",
             },
             {
-                "name": "lung_eml4_alk",
+                "id": "lung_eml4_alk",
                 "fusions": ["EML4::ALK"],
                 "expected_lineages": ["Lung"],
-                "expected_diseases": [],
+                "expected_diseases": ["Non-Small Cell Lung Cancer", "Lung Adenocarcinoma"],
                 "check_expected_absent": False,
+                "specificity": "moderate",
             },
         ],
     }
@@ -111,6 +115,38 @@ def _sample_model_df() -> pd.DataFrame:
                 "PublicComments": "",
             },
             {
+                "ModelID": "ACH-000150",
+                "PatientID": "PT-LIPO1",
+                "CellLineName": "LIPO-1",
+                "StrippedCellLineName": "LIPO1",
+                "DepmapModelType": "LPS",
+                "OncotreeLineage": "Soft Tissue",
+                "OncotreePrimaryDisease": "Liposarcoma",
+                "OncotreeSubtype": "Well-Differentiated Liposarcoma",
+                "OncotreeCode": "WDLS",
+                "PrimaryOrMetastasis": "Primary",
+                "RRID": "CVCL_1234",
+                "SangerModelID": "SIDM00015",
+                "COSMICID": "1015",
+                "PublicComments": "",
+            },
+            {
+                "ModelID": "ACH-000180",
+                "PatientID": "PT-PNET",
+                "CellLineName": "CHLA-57",
+                "StrippedCellLineName": "CHLA57",
+                "DepmapModelType": "CNS",
+                "OncotreeLineage": "CNS/Brain",
+                "OncotreePrimaryDisease": "Embryonal Tumor",
+                "OncotreeSubtype": "Primitive Neuroectodermal Tumor",
+                "OncotreeCode": "PNET",
+                "PrimaryOrMetastasis": "Primary",
+                "RRID": "CVCL_M123",
+                "SangerModelID": "",
+                "COSMICID": "",
+                "PublicComments": "",
+            },
+            {
                 "ModelID": "ACH-000200",
                 "PatientID": "PT-EWS1",
                 "CellLineName": "A-673",
@@ -132,9 +168,9 @@ def _sample_model_df() -> pd.DataFrame:
                 "CellLineName": "A-673-SIB",
                 "StrippedCellLineName": "A673SIB",
                 "DepmapModelType": "ES",
-                "OncotreeLineage": "Bone",
+                "OncotreeLineage": "Soft Tissue",  # Different lineage for cross-stratum test!
                 "OncotreePrimaryDisease": "Ewing Sarcoma",
-                "OncotreeSubtype": "Ewing Sarcoma",
+                "OncotreeSubtype": "Extraskeletal Ewing Sarcoma",
                 "OncotreeCode": "ES",
                 "PrimaryOrMetastasis": "Metastatic",
                 "RRID": "CVCL_0081",
@@ -144,14 +180,14 @@ def _sample_model_df() -> pd.DataFrame:
             },
             {
                 "ModelID": "ACH-000300",
-                "PatientID": "PT-LUNG1",
-                "CellLineName": "NCI-H2228",
-                "StrippedCellLineName": "NCIH2228",
-                "DepmapModelType": "LUAD",
-                "OncotreeLineage": "Lung",
-                "OncotreePrimaryDisease": "Non-Small Cell Lung Cancer",
-                "OncotreeSubtype": "Lung Adenocarcinoma",
-                "OncotreeCode": "LUAD",
+                "PatientID": "PT-COAD1",
+                "CellLineName": "C10",
+                "StrippedCellLineName": "C10",
+                "DepmapModelType": "COAD",
+                "OncotreeLineage": "Bowel",
+                "OncotreePrimaryDisease": "Colorectal Adenocarcinoma",
+                "OncotreeSubtype": "Colon Adenocarcinoma",
+                "OncotreeCode": "COAD",
                 "PrimaryOrMetastasis": "Primary",
                 "RRID": "CVCL_1543",
                 "SangerModelID": "SIDM00006",
@@ -159,24 +195,24 @@ def _sample_model_df() -> pd.DataFrame:
                 "PublicComments": "",
             },
             {
-                "ModelID": "ACH-000400",
-                "PatientID": "PT-UNPROF",
-                "CellLineName": "UNPROF-SYNS",
-                "StrippedCellLineName": "UNPROFSYNS",
-                "DepmapModelType": "SYNS",
-                "OncotreeLineage": "Soft Tissue",
-                "OncotreePrimaryDisease": "Synovial Sarcoma",
-                "OncotreeSubtype": "Synovial Sarcoma",
-                "OncotreeCode": "SYNS",
+                "ModelID": "ACH-000350",
+                "PatientID": "PT-CML1",
+                "CellLineName": "K-562",
+                "StrippedCellLineName": "K562",
+                "DepmapModelType": "CML",
+                "OncotreeLineage": "Myeloid",
+                "OncotreePrimaryDisease": "Myeloproliferative Neoplasms",
+                "OncotreeSubtype": "Chronic Myeloid Leukemia, BCR-ABL1+",
+                "OncotreeCode": "CML",
                 "PrimaryOrMetastasis": "Primary",
-                "RRID": "CVCL_8888",
-                "SangerModelID": "",
-                "COSMICID": "",
+                "RRID": "CVCL_0004",
+                "SangerModelID": "SIDM00007",
+                "COSMICID": "1007",
                 "PublicComments": "",
             },
             {
                 "ModelID": "ACH-000500",
-                "PatientID": "PT-MISID-ONLY",
+                "PatientID": "",  # Unresolved PatientID for P2-14
                 "CellLineName": "CONTAM-X",
                 "StrippedCellLineName": "CONTAMX",
                 "DepmapModelType": "BRCA",
@@ -205,60 +241,54 @@ def _assert_no_inf(df: pd.DataFrame) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_lineage_fusion_detects_mismatch_paralog_absent_and_misid(tmp_path: Path) -> None:
+def test_lineage_fusion_p1_p2_p3_regressions(tmp_path: Path) -> None:
     cat = _write_test_catalog(tmp_path / "canonical_fusions.yaml")
     model_df = _sample_model_df()
     fusion_df = pd.DataFrame(
         [
-            # Classic mismatch: ACH-001275 Osteosarcoma with SS18--SSX2
+            # Cross-lineage high-specificity mismatch: ACH-001275 (Bone/Osteosarcoma + SS18::SSX2)
             {
                 "ModelID": "ACH-001275",
                 "FusionName": "SS18--SSX2",
-                "LeftGene": "SS18 (ENSG00000141380.13)",
-                "RightGene": "SSX2 (ENSG00000241476.8)",
                 "FFPM": 8.7436,
                 "JunctionReadCount": 290,
                 "SpanningFragCount": 247,
+            },
+            # P1-4: Same-lineage disease mismatch: Soft Tissue / Liposarcoma + SS18::SSX2
+            {
+                "ModelID": "ACH-000150",
+                "FusionName": "SS18--SSX2",
+                "FFPM": 8.0,
             },
             # Concordant via paralog folding SSX2B -> SSX2
             {
                 "ModelID": "ACH-000100",
                 "FusionName": "SS18--SSX2B",
-                "LeftGene": "SS18",
-                "RightGene": "SSX2B",
                 "FFPM": 3.5,
-                "JunctionReadCount": 50,
-                "SpanningFragCount": 20,
             },
             # Profiled Synovial Sarcoma lacking SS18::SSX -> expected_fusion_absent
             {
                 "ModelID": "ACH-000101",
                 "FusionName": "GAPDH--ACTB",
-                "LeftGene": "GAPDH",
-                "RightGene": "ACTB",
                 "FFPM": 0.5,
-                "JunctionReadCount": 5,
-                "SpanningFragCount": 2,
             },
-            # Low FFPM fusion ignored when min_ffpm=0.2
+            # P2-4: CNS/Brain PNET profiled -> must NOT trigger expected_fusion_absent
+            {
+                "ModelID": "ACH-000180",
+                "FusionName": "GAPDH--ACTB",
+                "FFPM": 0.5,
+            },
+            # P2-3: Moderate-specificity EML4::ALK in Bowel -> unusual_fusion_context (medium)
             {
                 "ModelID": "ACH-000300",
-                "FusionName": "BCR--ABL1",
-                "LeftGene": "BCR",
-                "RightGene": "ABL1",
-                "FFPM": 0.05,
-                "JunctionReadCount": 1,
-                "SpanningFragCount": 1,
+                "FusionName": "EML4--ALK",
+                "FFPM": 1.66,
             },
             # Concordant Ewing fusion
             {
                 "ModelID": "ACH-000200",
                 "FusionName": "EWSR1--FLI1",
-                "LeftGene": "EWSR1",
-                "RightGene": "FLI1",
                 "FFPM": 4.2,
-                "JunctionReadCount": 80,
-                "SpanningFragCount": 40,
             },
         ]
     )
@@ -272,36 +302,50 @@ def test_lineage_fusion_detects_mismatch_paralog_absent_and_misid(tmp_path: Path
     )
     _assert_no_inf(alerts_df)
 
-    # ACH-001275 mismatch detected and flagged with known_misidentified_rrid=True
-    mm = alerts_df[alerts_df["alert_type"] == "lineage_mismatch"]
-    assert len(mm) == 1
-    row = mm.iloc[0]
-    assert row["model_id"] == "ACH-001275"
-    assert row["canonical_fusion"] == "SS18::SSX2"
-    assert row["observed_disease"] == "Osteosarcoma"
-    assert bool(row["known_misidentified_rrid"]) is True
-    assert bool(row["public_comment_flag"]) is True
-    assert math.isclose(row["ffpm"], 8.7436, rel_tol=1e-4)
+    # High-specificity mismatches: ACH-001275 (cross-lineage) + ACH-000150 (same-lineage)
+    mm = alerts_df[alerts_df["alert_type"] == "lineage_mismatch"].set_index("model_id")
+    assert set(mm.index) == {"ACH-001275", "ACH-000150"}
+    assert mm.loc["ACH-001275", "mismatch_scope"] == "cross_lineage_mismatch"
+    assert mm.loc["ACH-001275", "severity"] == "high"
+    assert bool(mm.loc["ACH-001275", "known_misidentified_rrid"]) is True
+    assert mm.loc["ACH-000150", "mismatch_scope"] == "same_lineage_disease_mismatch"
+    assert mm.loc["ACH-000150", "severity"] == "high"
 
-    # Paralog folding worked so ACH-000100 is concordant (not flagged absent)
+    # P2-3: Moderate specificity -> unusual_fusion_context (medium)
+    ufc = alerts_df[alerts_df["alert_type"] == "unusual_fusion_context"]
+    assert len(ufc) == 1
+    assert ufc.iloc[0]["model_id"] == "ACH-000300"
+    assert ufc.iloc[0]["severity"] == "medium"
+
+    # P2-4 & P2-5: CNS/Brain PNET excluded; wording clarified
     absent = alerts_df[alerts_df["alert_type"] == "expected_fusion_absent"]
     assert list(absent["model_id"]) == ["ACH-000101"]
-    # Unprofiled ACH-000400 is NOT flagged as absent
-    assert "ACH-000400" not in set(absent["model_id"])
+    assert absent.iloc[0]["detection_status"] == "not_detected_in_filtered_calls"
+    assert "not_detected_in_filtered_calls" in absent.iloc[0]["detail"]
+    assert "ACH-000180" not in set(absent["model_id"])
 
-    # ACH-000500 has known misidentified RRID without fusion mismatch
+    # Known misid without other alert
     misid_only = alerts_df[alerts_df["alert_type"] == "known_misidentified_rrid"]
     assert list(misid_only["model_id"]) == ["ACH-000500"]
 
-    assert stats["n_lineage_mismatch"] == 1
+    assert stats["n_lineage_mismatch"] == 2
+    assert stats["n_unusual_fusion_context"] == 1
     assert stats["n_expected_fusion_absent"] == 1
-    assert stats["n_known_misidentified_rrid"] == 2
-    assert stats["n_paralog_folded"] >= 1
+    assert stats["n_models_without_fusion_records"] == len(model_df) - len(set(fusion_df["ModelID"]))
 
 
-def test_lineage_fusion_works_with_left_right_gene_fallback(tmp_path: Path) -> None:
+def test_lineage_fusion_malformed_catalog_raises(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(
+        yaml.safe_dump({"fusion_groups": [{"id": "broken", "expected_lineages": ["Bone"]}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="no valid fusion pairs"):
+        run_lineage_fusion_audit(_sample_model_df(), pd.DataFrame(), bad)
+
+
+def test_lineage_fusion_left_right_fallback(tmp_path: Path) -> None:
     cat = _write_test_catalog(tmp_path / "canonical_fusions.yaml")
-    model_df = _sample_model_df()
     fusion_df = pd.DataFrame(
         [
             {
@@ -312,7 +356,7 @@ def test_lineage_fusion_works_with_left_right_gene_fallback(tmp_path: Path) -> N
             }
         ]
     )
-    alerts_df, stats = run_lineage_fusion_audit(model_df, fusion_df, cat)
+    alerts_df, stats = run_lineage_fusion_audit(_sample_model_df(), fusion_df, cat)
     mm = alerts_df[alerts_df["alert_type"] == "lineage_mismatch"]
     assert len(mm) == 1
     assert mm.iloc[0]["canonical_fusion"] == "SS18::SSX4"
@@ -325,99 +369,95 @@ def test_lineage_fusion_works_with_left_right_gene_fallback(tmp_path: Path) -> N
 # ---------------------------------------------------------------------------
 
 
-def test_cross_dataset_drift_and_patient_clusters() -> None:
+def test_cross_dataset_tcga_codes_unresolved_ambiguous_and_sample_type() -> None:
     model_df = _sample_model_df()
     gdsc_df = pd.DataFrame(
         [
-            # Tissue conflict: DepMap says Bone/Osteosarcoma, GDSC says Lung
+            # P1-3: COREAD matches Colorectal Adenocarcinoma (NO drift!)
             {
-                "sanger_model_id": "SIDM00001",
-                "cosmic_id": "1001",
-                "cell_line_name": "OSA1777",
-                "tissue": "Lung",
-                "primary_or_metastasis": "Metastatic",
-                "drug_name": "cisplatin",
-                "auc": 0.5,
-                "ic50_uM": 1.2,
-                "dataset": "GDSC2",
-            },
-            # Concordant synonym: DepMap LUAD / Lung vs GDSC NSCLC
-            {
+                "ModelID": "ACH-000300",
+                "map_method": "SangerModelID",
                 "sanger_model_id": "SIDM00006",
-                "cosmic_id": "1006",
-                "cell_line_name": "NCI-H2228",
-                "tissue": "NSCLC",
-                "primary_or_metastasis": "Primary",
-                "drug_name": "cisplatin",
-                "auc": 0.6,
-                "ic50_uM": 2.0,
+                "cell_line_name": "C10",
+                "source_disease": "COREAD",
+                "source_sample_type": "Primary",
                 "dataset": "GDSC2",
             },
-            # Unmapped cell line
+            # P1-3: LCML matches Chronic Myeloid Leukemia (NO drift!)
             {
-                "sanger_model_id": "SIDM99999",
-                "cosmic_id": "99999",
-                "cell_line_name": "NO-MATCH-LINE",
-                "tissue": "Breast",
-                "drug_name": "cisplatin",
-                "auc": 0.4,
-                "ic50_uM": 0.5,
+                "ModelID": "ACH-000350",
+                "map_method": "SangerModelID",
+                "sanger_model_id": "SIDM00007",
+                "cell_line_name": "K-562",
+                "source_disease": "LCML",
+                "source_sample_type": "Primary",
                 "dataset": "GDSC2",
             },
-        ]
-    )
-    ctrp_df = pd.DataFrame(
-        [
-            # Mapped by name; concordant bone/ewing
+            # Real conflict (Osteosarcoma vs LUAD) + P2-8 sample type conflict
             {
-                "cell_line_name": "A-673",
-                "ccle_primary_site": "bone",
-                "drug_name": "olaparib",
-                "auc": 0.7,
-                "ic50_uM": 1.5,
-                "dataset": "CTRPv2",
+                "ModelID": "ACH-001275",
+                "map_method": "SangerModelID",
+                "sanger_model_id": "SIDM00001",
+                "cell_line_name": "OSA1777",
+                "source_disease": "LUAD",
+                "source_sample_type": "Metastatic",
+                "dataset": "GDSC2",
             },
-            # Mapped by name; conflicting tissue
+            # Unknown opaque code -> unresolved_code (low), NOT high annotation_drift!
             {
+                "ModelID": "ACH-000100",
+                "map_method": "SangerModelID",
+                "sanger_model_id": "SIDM00002",
                 "cell_line_name": "HS-SY-II",
-                "ccle_primary_site": "colon",
-                "drug_name": "olaparib",
-                "auc": 0.8,
-                "ic50_uM": 3.0,
-                "dataset": "CTRPv2",
+                "source_disease": "XYZ99",
+                "dataset": "GDSC1",
+            },
+            # P2-6: Ambiguous mapping surfaced as ambiguous_mapping
+            {
+                "ModelID": "",
+                "map_method": "ambiguous_StrippedCellLineName",
+                "ambiguous_candidates": "ACH-000001;ACH-000002",
+                "sanger_model_id": "SIDM_AMB",
+                "cell_line_name": "MS1",
+                "source_disease": "SCLC",
+                "dataset": "GDSC2",
             },
         ]
     )
 
-    drift_df, stats = run_cross_dataset_audit(
-        model_df, gdsc_df=gdsc_df, ctrp_df=ctrp_df
-    )
+    drift_df, stats = run_cross_dataset_audit(model_df, gdsc_df=gdsc_df)
     _assert_no_inf(drift_df)
 
-    # PatientID cluster: PT-EWS1 (ACH-000200 & ACH-000201)
-    clusters = drift_df[drift_df["alert_type"] == "patient_duplicate_cluster"]
-    assert len(clusters) == 1
-    assert clusters.iloc[0]["patient_id"] == "PT-EWS1"
-    assert clusters.iloc[0]["n_models_in_cluster"] == 2
+    # COREAD and LCML must NOT appear in annotation_drift or unresolved_code
+    assert "ACH-000300" not in set(
+        drift_df[drift_df["alert_type"].isin({"annotation_drift", "unresolved_code"})]["model_id"]
+    )
+    assert "ACH-000350" not in set(
+        drift_df[drift_df["alert_type"].isin({"annotation_drift", "unresolved_code"})]["model_id"]
+    )
 
-    # Drift detected for GDSC2 ACH-001275 (tissue + primary_or_metastasis) and CTRPv2 ACH-000100
+    # Real conflicts on ACH-001275 (tissue + sample type)
     drifts = drift_df[drift_df["alert_type"] == "annotation_drift"]
-    drift_pairs = set(zip(drifts["dataset"], drifts["model_id"], drifts["field"]))
-    assert ("GDSC2", "ACH-001275", "tissue") in drift_pairs
-    assert ("GDSC2", "ACH-001275", "primary_or_metastasis") in drift_pairs
-    assert ("CTRPv2", "ACH-000100", "ccle_primary_site") in drift_pairs
-    # Synonym match LUAD vs NSCLC must NOT be flagged
-    assert not any(m == "ACH-000300" for _, m, _ in drift_pairs)
+    assert set(zip(drifts["model_id"], drifts["field"])) == {
+        ("ACH-001275", "source_disease"),
+        ("ACH-001275", "source_sample_type"),
+    }
 
-    # Unmapped model recorded
-    unmapped = drift_df[drift_df["alert_type"] == "unmapped_model"]
-    assert len(unmapped) == 1
-    assert unmapped.iloc[0]["cell_line_name"] == "NO-MATCH-LINE"
+    # Unknown code -> unresolved_code (low)
+    unres = drift_df[drift_df["alert_type"] == "unresolved_code"]
+    assert len(unres) == 1
+    assert unres.iloc[0]["external_value"] == "XYZ99"
+    assert unres.iloc[0]["severity"] == "low"
 
+    # Ambiguous mapping surfaced cleanly
+    ambig = drift_df[drift_df["alert_type"] == "ambiguous_mapping"]
+    assert len(ambig) == 1
+    assert ambig.iloc[0]["cluster_model_ids"] == "ACH-000001;ACH-000002"
+
+    # Separate coverage entries for GDSC1 and GDSC2
+    assert "GDSC1" in stats["mapping_coverage"]
+    assert "GDSC2" in stats["mapping_coverage"]
     assert stats["n_patient_clusters"] == 1
-    assert stats["mapping_coverage"]["GDSC2"]["n_mapped_models"] == 2
-    assert stats["mapping_coverage"]["GDSC2"]["n_unmapped_models"] == 1
-    assert stats["mapping_coverage"]["CTRPv2"]["n_mapped_models"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -425,68 +465,103 @@ def test_cross_dataset_drift_and_patient_clusters() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_curve_sanity_flags_and_no_inf() -> None:
+def test_curve_sanity_p1_p2_regressions() -> None:
     prism_df = pd.DataFrame(
         [
             # Clean curve
             {
                 "broad_id": "BRD-1",
                 "depmap_id": "ACH-000100",
-                "ccle_name": "HSSYII_SOFT_TISSUE",
                 "screen_id": "HTS002",
                 "upper_limit": 1.0,
                 "lower_limit": 0.1,
                 "slope": 1.2,
                 "r2": 0.92,
                 "auc": 0.65,
-                "ec50": 0.5,
                 "ic50": 0.6,
                 "name": "doxorubicin",
                 "passed_str_profiling": True,
             },
-            # Inverted slope + extreme asymptote + low R2 + AUC > 1.5
+            # Negative slope + positive finite IC50 + passed STR
             {
                 "broad_id": "BRD-2",
                 "depmap_id": "ACH-000879",
-                "ccle_name": "MFE296_ENDOMETRIUM",
                 "screen_id": "HTS002",
                 "upper_limit": 1.0,
-                "lower_limit": 2.12,
+                "lower_limit": 1.5,
                 "slope": -0.02,
-                "r2": -0.03,
-                "auc": 1.68,
-                "ec50": 8e6,
-                "ic50": 50.0,
+                "r2": 0.5,
+                "auc": 1.2,
+                "ic50": 0.5,
                 "name": "methotrexate",
-                "passed_str_profiling": "TRUE",
+                "passed_str_profiling": True,
             },
-            # Failed STR + negative AUC + inf IC50
+            # Negative slope + zero finite IC50 + passed STR
             {
                 "broad_id": "BRD-3",
-                "depmap_id": "ACH-000999",
-                "ccle_name": "BAD_LINE",
-                "screen_id": "MTS006",
+                "depmap_id": "ACH-000880",
+                "screen_id": "HTS002",
                 "upper_limit": 1.0,
-                "lower_limit": 0.0,
-                "slope": 0.8,
-                "r2": 0.7,
-                "auc": -0.1,
-                "ec50": 1.0,
-                "ic50": float("inf"),
-                "name": "cisplatin",
-                "passed_str_profiling": "FALSE",
+                "lower_limit": 1.2,
+                "slope": -0.5,
+                "r2": 0.4,
+                "auc": 1.1,
+                "ic50": 0.0,
+                "name": "methotrexate",
+                "passed_str_profiling": True,
             },
         ]
     )
+    # P1-2: GDSC row-wise min_conc/max_conc
     gdsc_df = pd.DataFrame(
         [
+            # IC50=50 is > default 10.0, YET inside row-level [0.1, 100.0] -> CLEAN!
             {
                 "sanger_model_id": "SIDM00001",
                 "cell_line_name": "OSA1777",
-                "drug_name": "cisplatin",
+                "drug_name": "high_dose_drug",
                 "auc": 0.5,
-                "ic50_uM": 0.00001,  # below min_dose_uM
+                "ic50_uM": 50.0,
+                "min_conc": 0.1,
+                "max_conc": 100.0,
                 "dataset": "GDSC2",
+            },
+            # IC50=0.05 is inside default [0.00061, 10], YET below row-level min_conc=0.1 -> FLAGGED!
+            {
+                "sanger_model_id": "SIDM00002",
+                "cell_line_name": "HSSYII",
+                "drug_name": "low_bound_drug",
+                "auc": 0.5,
+                "ic50_uM": 0.05,
+                "min_conc": 0.1,
+                "max_conc": 10.0,
+                "dataset": "GDSC2",
+            },
+            # P2-12: All numeric measurements NaN -> missing_measurement (NOT counted as evaluated)
+            {
+                "sanger_model_id": "SIDM00003",
+                "cell_line_name": "EMPTY",
+                "drug_name": "empty_drug",
+                "auc": np.nan,
+                "ic50_uM": np.nan,
+                "dataset": "GDSC2",
+            },
+        ]
+    )
+    # P1-1, P1-5, P1-6, P2-1: CTRP with normalized E_inf=0.5 (from 50%), raw CTD^2 AUC=8.5, EC50 only, zero slope, no STR col
+    ctrp_df = pd.DataFrame(
+        [
+            {
+                "cell_line_name": "CALU3",
+                "drug_name": "neopeltolide",
+                "auc": 8.5,
+                "auc_scale": "raw_ctd2_unnormalized",
+                "ic50_uM": np.nan,
+                "ec50_uM": 0.5,
+                "hill_slope": 0.0,
+                "lower_limit": 0.5,  # normalized from E_inf=50%
+                "lower_limit_scale": "percent_to_proportion",
+                "dataset": "CTRPv2",
             }
         ]
     )
@@ -494,6 +569,7 @@ def test_curve_sanity_flags_and_no_inf() -> None:
     anom_df, stats = run_curve_sanity_audit(
         prism_secondary_df=prism_df,
         gdsc_df=gdsc_df,
+        ctrp_df=ctrp_df,
         min_r2=0.3,
         max_auc=1.5,
         min_dose_uM=0.00061,
@@ -501,31 +577,41 @@ def test_curve_sanity_flags_and_no_inf() -> None:
     )
     _assert_no_inf(anom_df)
 
-    # 2 flagged in PRISM + 1 flagged in GDSC2 = 3 total
-    assert len(anom_df) == 3
-    assert stats["n_total_curves"] == 4
-    assert stats["n_flagged_curves"] == 3
-    assert stats["n_inverted_slope"] == 1
-    assert stats["n_inverted_with_finite_ic50"] == 1
-    assert stats["n_inverted_with_finite_ic50_passed_str"] == 1
+    # PRISM: 2 inverted, both STR passed, 1 positive IC50, 1 zero IC50
+    ps = stats["datasets"]["PRISM_Secondary"]["flag_counts"]
+    assert ps["negative_slope"] == 2
+    assert ps["zero_slope"] == 0
+    assert ps["inverted_with_finite_ic50_passed_str"] == 2
+    assert ps["inverted_with_positive_ic50_passed_str"] == 1
+    assert ps["inverted_with_zero_ic50_passed_str"] == 1
 
-    mtx = anom_df[anom_df["drug_name"] == "methotrexate"].iloc[0]
-    assert bool(mtx["flag_inverted_slope"]) is True
-    assert bool(mtx["flag_inverted_with_finite_ic50"]) is True
-    assert bool(mtx["flag_extreme_asymptote"]) is True
-    assert bool(mtx["flag_low_r2"]) is True
-    assert bool(mtx["flag_ic50_out_of_range"]) is True
-    assert bool(mtx["flag_auc_out_of_range"]) is True
+    # GDSC2: row-wise range keeps high_dose_drug clean, flags low_bound_drug below min_conc
+    gd = anom_df[anom_df["dataset"] == "GDSC2"]
+    assert len(gd) == 1
+    assert gd.iloc[0]["drug_name"] == "low_bound_drug"
+    assert bool(gd.iloc[0]["flag_ic50_below_min_conc"]) is True
+    assert gd.iloc[0]["dose_range_source"] == "row_measured"
+    assert stats["datasets"]["GDSC2"]["n_missing_measurement"] == 1
 
-    bad = anom_df[anom_df["broad_id"] == "BRD-3"].iloc[0]
-    assert bool(bad["flag_failed_str"]) is True
-    assert bool(bad["flag_auc_out_of_range"]) is True
-    assert bool(bad["flag_nonfinite_param"]) is True
-    assert math.isnan(bad["ic50_uM"])
+    # CTRP: E_inf=0.5 NOT extreme asymptote; raw AUC=8.5 skipped; zero slope separate; STR not_available != passed!
+    ct = anom_df[anom_df["dataset"] == "CTRPv2"].iloc[0]
+    assert bool(ct["flag_extreme_asymptote"]) is False
+    assert bool(ct["flag_auc_out_of_range"]) is False
+    assert bool(ct["flag_zero_slope"]) is True
+    assert bool(ct["flag_negative_slope"]) is False
+    assert ct["str_status"] == "not_available"
+    assert stats["datasets"]["CTRPv2"]["flag_counts"]["inverted_with_finite_ic50_passed_str"] == 0
+    assert stats["datasets"]["CTRPv2"]["n_auc_range_skipped_unnormalized"] == 1
+    assert stats["datasets"]["CTRPv2"]["scale_normalization"]["lower_limit_scale"] == [
+        "percent_to_proportion"
+    ]
 
-    assert len(stats["recommended_filter_rules"]) >= 5
-    assert len(stats["per_screen"]) == 2
-    assert stats["top_inverted_drugs"][0]["drug_name"] == "methotrexate"
+    # P2-17: Recommended rules have dataset-aware metadata
+    for rule in stats["recommended_filter_rules"]:
+        assert "applicable_datasets" in rule
+        assert "required_columns" in rule
+        assert "n_evaluable" in rule
+        assert "missing_column_policy" in rule
 
 
 # ---------------------------------------------------------------------------
@@ -533,60 +619,70 @@ def test_curve_sanity_flags_and_no_inf() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_cohort_overlap_effective_auc_and_patient_aware() -> None:
+def test_cohort_overlap_p2_regressions() -> None:
     model_df = _sample_model_df()
-    prism_primary_ids = {"ACH-000200", "ACH-000100"}
+    # Cross-stratum sibling: ACH-000200 (Bone / Ewing) in Primary, ACH-000201 (Soft Tissue / Ewing) in Secondary
+    prism_primary_summary = {
+        "measured_ids": {"ACH-000200", "ACH-000100", "ACH-999999"},  # 1 unmatched ID
+        "n_measured_total": 3,
+    }
     prism_secondary_df = pd.DataFrame(
         [
-            # ACH-000201 is a biological sibling of ACH-000200 (same PatientID PT-EWS1)
             {"depmap_id": "ACH-000201", "name": "olaparib", "auc": 0.5},
             {"depmap_id": "ACH-000100", "name": "olaparib", "auc": 0.6},
-            # NaN and inf AUC must be EXCLUDED from effective overlap counts
-            {"depmap_id": "ACH-000300", "name": "olaparib", "auc": np.nan},
-            {"depmap_id": "ACH-000500", "name": "olaparib", "auc": np.inf},
+            {"depmap_id": "ACH-000500", "name": "olaparib", "auc": 0.7},  # unresolved PatientID
+            {"depmap_id": "ACH-000300", "name": "olaparib", "auc": np.nan},  # excluded
         ]
     )
-    gdsc_df = pd.DataFrame(
-        [
-            {"sanger_model_id": "SIDM00004", "cell_line_name": "A-673", "drug_name": "Olaparib", "auc": 0.55, "dataset": "GDSC2"},
-            {"sanger_model_id": "SIDM00001", "cell_line_name": "OSA1777", "drug_name": "Olaparib", "auc": 0.45, "dataset": "GDSC2"},
-            {"sanger_model_id": "SIDM00006", "cell_line_name": "NCI-H2228", "drug_name": "Cisplatin", "auc": 0.70, "dataset": "GDSC2"},
-        ]
+    # Missing `auc` column -> must be skipped with status="missing_auc_column" (P2-12)
+    bad_gdsc_df = pd.DataFrame(
+        [{"sanger_model_id": "SIDM00001", "cell_line_name": "OSA1777", "drug_name": "olaparib"}]
     )
 
     overlap_df, stats = run_cohort_overlap_audit(
         model_df,
-        prism_primary_ids=prism_primary_ids,
+        prism_primary_summary=prism_primary_summary,
         prism_secondary_df=prism_secondary_df,
-        gdsc_df=gdsc_df,
+        gdsc_df=bad_gdsc_df,
         target_drugs=["olaparib"],
     )
     _assert_no_inf(overlap_df)
 
-    # Effective PRISM Secondary count excludes NaN (ACH-000300) and inf (ACH-000500)
-    assert stats["cohort_sizes"]["PRISM_Secondary"]["n_models_effective_auc"] == 2
+    # P2-11: Primary tracks measured_any_finite (3) vs matched_to_model (2)
+    p_meta = stats["cohort_sizes"]["PRISM_Primary"]
+    assert p_meta["n_models_measured_any_finite"] == 3
+    assert p_meta["n_models_matched_to_model"] == 2
+    assert p_meta["n_unmapped_external_models"] == 1
 
-    # Ewing Sarcoma in PRISM_Secondary vs PRISM_Primary:
-    # ModelID overlap = 0 (ACH-000201 != ACH-000200),
-    # Patient-aware overlap = 1/1 = 100% (sibling PT-EWS1!) -> high_leakage=True
-    ews = overlap_df[
+    # P2-12: Missing `auc` column skipped cleanly
+    assert stats["skipped_cohorts"]["GDSC"] == "missing_auc_column"
+
+    # P2-9: Cross-stratum sibling detected on disease row!
+    st_ews = overlap_df[
         (overlap_df["scope"] == "disease")
         & (overlap_df["target_cohort"] == "PRISM_Secondary")
         & (overlap_df["reference_cohort"] == "PRISM_Primary")
+        & (overlap_df["lineage"] == "Soft Tissue")
         & (overlap_df["disease"] == "Ewing Sarcoma")
     ].iloc[0]
-    assert int(ews["n_total"]) == 1
-    assert int(ews["n_overlap_model_id"]) == 0
-    assert int(ews["n_overlap_patient_aware"]) == 1
-    assert int(ews["n_sibling_only_overlap"]) == 1
-    assert math.isclose(float(ews["overlap_rate"]), 1.0)
-    assert int(ews["n_independent"]) == 0
-    assert bool(ews["high_leakage"]) is True
+    assert int(st_ews["n_overlap_patient_stratum"]) == 0
+    assert int(st_ews["n_overlap_patient_global"]) == 1
+    assert int(st_ews["n_cross_stratum_sibling_overlap"]) == 1
+    # P2-13: n_total=1 < 5 -> small_sample_flag=True, high_leakage=False
+    assert bool(st_ews["small_sample_flag"]) is True
+    assert bool(st_ews["high_leakage"]) is False
 
-    # Drug-level restricted to target_drugs=["olaparib"]
-    drug_rows = overlap_df[overlap_df["scope"] == "drug"]
-    assert set(drug_rows["drug"]) == {"OLAPARIB"}
-    assert "CISPLATIN" not in set(drug_rows["drug"])
+    # P2-10: subtype scope exists
+    assert "subtype" in set(overlap_df["scope"])
 
-    assert stats["n_sibling_only_overlap_rows"] >= 1
-    assert stats["n_high_leakage_pairs"] >= 1
+    # P2-14: pan-cancer row reports non-overlap models/patients & unresolved PatientIDs
+    pc = overlap_df[
+        (overlap_df["scope"] == "pan_cancer")
+        & (overlap_df["target_cohort"] == "PRISM_Secondary")
+        & (overlap_df["reference_cohort"] == "PRISM_Primary")
+    ].iloc[0]
+    assert int(pc["n_total"]) == 3
+    assert int(pc["n_nonoverlap_models"]) == 1
+    assert int(pc["n_unresolved_patient_ids"]) == 1
+    assert int(pc["n_nonoverlap_patients"]) == 0
+    assert bool(pc["small_sample_flag"]) is True

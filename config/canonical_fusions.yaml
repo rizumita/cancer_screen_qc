@@ -20,10 +20,11 @@ paralog_map:
 #     OncotreeLineage.
 #   - A carrier whose disease/lineage does not match any expected_diseases
 #     (or expected_lineages when expected_diseases is empty) is flagged as
-#     `lineage_mismatch`.
+#     `lineage_mismatch` (specificity: high) or `unusual_fusion_context`
+#     (specificity: moderate).
 #   - Only groups with `check_expected_absent: true` emit
 #     `expected_fusion_absent` for models matching expected_diseases that lack
-#     any canonical fusion in the group.
+#     any canonical fusion in the group and are not in `excluded_lineages`.
 fusion_groups:
   # --- Sarcoma ---
   - id: ewing_ets
@@ -46,6 +47,8 @@ fusion_groups:
     expected_diseases:
       - Ewing Sarcoma
       - Primitive Neuroectodermal
+    excluded_lineages:
+      - CNS/Brain
     check_expected_absent: true
     specificity: high
     notes: Defining FET::ETS fusions of Ewing sarcoma.
@@ -152,9 +155,10 @@ fusion_groups:
     expected_diseases:
       - Acute Promyelocytic Leukemia
       - Promyelocytic
-    check_expected_absent: true
+      - Acute Myeloid Leukemia
+    check_expected_absent: false
     specificity: high
-    notes: Defining t(15;17) fusion of acute promyelocytic leukemia.
+    notes: Defining t(15;17) fusion of acute promyelocytic leukemia (annotated under Acute Myeloid Leukemia in DepMap Oncotree, so absent check is off).
 
   - id: aml_runx1_runx1t1
     cancer_type: AML with RUNX1::RUNX1T1
@@ -213,7 +217,7 @@ fusion_groups:
       - Lung Adenocarcinoma
       - Lung
     check_expected_absent: false
-    specificity: high
+    specificity: moderate
     notes: Actionable ALK fusion predominantly in lung adenocarcinoma.
 
   - id: lung_cd74_ros1
@@ -228,7 +232,7 @@ fusion_groups:
       - Lung Adenocarcinoma
       - Lung
     check_expected_absent: false
-    specificity: high
+    specificity: moderate
     notes: Actionable ROS1 fusion predominantly in lung adenocarcinoma.
 
   - id: lung_kif5b_ret
@@ -243,7 +247,7 @@ fusion_groups:
       - Lung Adenocarcinoma
       - Lung
     check_expected_absent: false
-    specificity: high
+    specificity: moderate
     notes: Canonical KIF5B::RET fusion in NSCLC.
 
   # --- Prostate ---
