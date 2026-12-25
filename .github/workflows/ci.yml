@@ -20,3 +20,45 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --extra dev
       - run: uv run pytest -v
+      - name: Wheel smoke test (outside repo checkout)
+        shell: bash
+        run: |
+          uv build --wheel --out-dir dist_wheel
+          WHEEL_PATH="$(ls dist_wheel/*.whl | head -n 1)"
+          uv venv /tmp/wheel_smoke_venv --python "${{ matrix.python-version }}"
+          uv pip install --python /tmp/wheel_smoke_venv/bin/python "$WHEEL_PATH"
+          cd /tmp
+          /tmp/wheel_smoke_venv/bin/cancer-screen-qc audit --help
+          /tmp/wheel_smoke_venv/bin/python - <<'EOF'
+          from pathlib import Path
+          import pandas as pd
+          from cancer_screen_qc.loaders import get_default_catalog_path
+          from cancer_screen_qc.audit_lineage_fusion import run_lineage_fusion_audit
+
+          cat = get_default_catalog_path()
+          assert cat.is_file(), f"Missing bundled catalog: {cat}"
+          assert "cancer_screen_qc" in str(cat), f"Unexpected catalog path: {cat}"
+          m = pd.DataFrame({
+              "ModelID": ["ACH-TEST1"],
+              "PatientID": ["PT-1"],
+              "CellLineName": ["OSA-TEST"],
+              "RRID": ["CVCL_TEST"],
+              "OncotreeLineage": ["Bone"],
+              "OncotreePrimaryDisease": ["Osteosarcoma"],
+              "OncotreeSubtype": ["Osteosarcoma"],
+              "OncotreeCode": ["OS"],
+              "PublicComments": [""],
+          })
+          f = pd.DataFrame({
+              "ModelID": ["ACH-TEST1"],
+              "FusionName": ["SS18--SSX2"],
+              "left_gene": ["SS18"],
+              "right_gene": ["SSX2"],
+              "fusion_key": ["SS18::SSX2"],
+              "FFPM": [8.5],
+          })
+          alerts, _ = run_lineage_fusion_audit(m, f, cat)
+          assert (alerts["alert_type"] == "lineage_mismatch").any()
+          print("Wheel smoke test passed using bundled catalog:", cat)
+          EOF
+          rm -rf /tmp/wheel_smoke_venv "$GITHUB_WORKSPACE/dist_wheel"

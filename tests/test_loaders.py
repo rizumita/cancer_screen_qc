@@ -215,18 +215,57 @@ def test_load_gdsc_table_csv_xlsx_autodetect_and_xls_reject(
 
 
 def test_normalize_lower_limit_percent_and_proportion() -> None:
-    norm_pct, raw_pct, scale_pct = _normalize_lower_limit(pd.Series([0.0, 25.0, 50.0, 100.0]))
+    norm_pct, raw_pct, scale_pct = _normalize_lower_limit(
+        pd.Series([0.0, 25.0, 50.0, 100.0]), is_percent=True
+    )
     assert scale_pct == "percent_to_proportion"
     assert list(raw_pct) == [0.0, 25.0, 50.0, 100.0]
     assert list(norm_pct) == pytest.approx([0.0, 0.25, 0.5, 1.0])
 
-    norm_prop, _, scale_prop = _normalize_lower_limit(pd.Series([0.0, 0.25, 0.5, 1.0]))
+    # Explicit proportion scale never converts outliers like 3.0 to 0.03
+    norm_prop, raw_prop, scale_prop = _normalize_lower_limit(
+        pd.Series([0.5, 3.0]), is_percent=False
+    )
     assert scale_prop == "proportion"
-    assert list(norm_prop) == pytest.approx([0.0, 0.25, 0.5, 1.0])
+    assert list(raw_prop) == pytest.approx([0.5, 3.0])
+    assert list(norm_prop) == pytest.approx([0.5, 3.0])
+
+
+def test_load_ctrp_table_outlier_invariant_scales(tmp_path: Path) -> None:
+    # Flat CSV with AUC outlier [1.7] vs [1.7, 3.0] stays normalized_0_1
+    for name, auc_vals in (("single_oot.csv", [1.7]), ("multi_oot.csv", [1.7, 3.0])):
+        p = tmp_path / name
+        pd.DataFrame(
+            {
+                "cell_line_name": [f"C{i}" for i in range(len(auc_vals))],
+                "drug_name": ["OLAPARIB"] * len(auc_vals),
+                "auc": auc_vals,
+                "lower_limit": [0.5] if len(auc_vals) == 1 else [0.5, 3.0],
+            }
+        ).to_csv(p, index=False)
+        df = load_ctrp_table(p)
+        assert (df["auc_scale"] == "normalized_0_1").all()
+        assert list(df["auc"]) == pytest.approx(auc_vals)
+        assert (df["lower_limit_scale"] == "proportion").all()
+        assert list(df["lower_limit"]) == pytest.approx([0.5] if len(auc_vals) == 1 else [0.5, 3.0])
+
+    # Explicit percent column name divides by 100 even if values are <= 2.0
+    pct_path = tmp_path / "e_inf_percent.csv"
+    pd.DataFrame(
+        {
+            "cell_line_name": ["C1", "C2"],
+            "drug_name": ["OLAPARIB", "OLAPARIB"],
+            "auc": [0.5, 0.8],
+            "e_inf_percent": [1.0, 50.0],
+        }
+    ).to_csv(pct_path, index=False)
+    df_pct = load_ctrp_table(pct_path)
+    assert (df_pct["lower_limit_scale"] == "percent_to_proportion").all()
+    assert list(df_pct["lower_limit"]) == pytest.approx([0.01, 0.5])
 
 
 def test_load_ctrp_table_csv_and_dir_scales_and_ec50(tmp_path: Path) -> None:
-    # Flat CSV with AAC polarity conversion + E_inf percentage + sample_type
+    # Flat CSV with AAC polarity conversion + explicit e_inf_pct + sample_type
     csv_path = tmp_path / "ctrp.csv"
     pd.DataFrame(
         {
@@ -234,7 +273,7 @@ def test_load_ctrp_table_csv_and_dir_scales_and_ec50(tmp_path: Path) -> None:
             "drug_name": ["1S,3R-RSL3", "Olaparib"],
             "aac": [0.8, 0.2],
             "ec50_uM": [0.1, 5.0],
-            "E_inf": [0.0, 50.0],
+            "e_inf_pct": [0.0, 50.0],
             "sample_type": ["primary", "metastatic"],
         }
     ).to_csv(csv_path, index=False)

@@ -40,19 +40,25 @@ _OVERLAP_COLUMNS = [
     "n_total",
     "n_reference_total",
     "n_overlap_model_id",
+    "n_overlap_model_id_global",
     "n_overlap_patient_stratum",
     "n_overlap_patient_global",
     "n_overlap_patient_aware",
+    "n_sibling_only_stratum",
+    "n_sibling_only_global",
     "n_sibling_only_overlap",
     "n_cross_stratum_sibling_overlap",
     "overlap_rate_model_id",
     "overlap_rate_stratum",
+    "overlap_rate_global",
     "overlap_rate",
     "n_nonoverlap_models",
     "n_nonoverlap_patients",
     "n_unresolved_patient_ids",
     "n_independent",
     "small_sample_flag",
+    "high_leakage_same_drug",
+    "high_leakage_any_drug_screen",
     "high_leakage",
 ]
 
@@ -144,6 +150,7 @@ def _compute_pair_metrics(
     model_to_real_patient: dict[str, str],
     *,
     high_leakage_threshold: float,
+    is_drug_scope: bool = False,
 ) -> dict[str, Any]:
     """Compute model-ID, stratum-patient, and global-patient overlap metrics."""
     n_total = len(target_ids)
@@ -156,18 +163,22 @@ def _compute_pair_metrics(
     ref_global_patients = {_pid(m) for m in ref_global_ids}
 
     n_ov_id = len(target_ids & ref_stratum_ids)
+    n_ov_id_global = len(target_ids & ref_global_ids)
     n_ov_stratum = sum(
         1 for m in target_ids if (m in ref_stratum_ids) or (_pid(m) in ref_stratum_patients)
     )
     n_ov_global = sum(
         1 for m in target_ids if (m in ref_global_ids) or (_pid(m) in ref_global_patients)
     )
-    n_sib_only = n_ov_global - n_ov_id
+    n_sib_stratum = n_ov_stratum - n_ov_id
+    n_sib_global = n_ov_global - n_ov_id_global
+    n_sib_only = n_sib_stratum if is_drug_scope else n_sib_global
     n_cross_stratum = n_ov_global - n_ov_stratum
 
     ov_rate_id = round(n_ov_id / n_total, 4) if n_total > 0 else 0.0
     ov_rate_stratum = round(n_ov_stratum / n_total, 4) if n_total > 0 else 0.0
     ov_rate_global = round(n_ov_global / n_total, 4) if n_total > 0 else 0.0
+    ov_rate = ov_rate_stratum if is_drug_scope else ov_rate_global
 
     nonoverlap_models = {
         m for m in target_ids if (m not in ref_global_ids) and (_pid(m) not in ref_global_patients)
@@ -180,27 +191,37 @@ def _compute_pair_metrics(
     n_nonoverlap_patients = len(nonoverlap_real_patients)
 
     small_sample = bool(n_total < 5)
-    high_leak = bool(
+    high_leak_same_drug = bool(
+        is_drug_scope and n_total >= 5 and (n_ov_stratum / n_total) >= high_leakage_threshold
+    )
+    high_leak_any_screen = bool(
         n_total >= 5 and (n_ov_global / n_total) >= high_leakage_threshold
     )
+    high_leak = high_leak_same_drug if is_drug_scope else high_leak_any_screen
 
     return {
         "n_total": int(n_total),
         "n_reference_total": int(n_ref),
         "n_overlap_model_id": int(n_ov_id),
+        "n_overlap_model_id_global": int(n_ov_id_global),
         "n_overlap_patient_stratum": int(n_ov_stratum),
         "n_overlap_patient_global": int(n_ov_global),
         "n_overlap_patient_aware": int(n_ov_global),
+        "n_sibling_only_stratum": int(n_sib_stratum),
+        "n_sibling_only_global": int(n_sib_global),
         "n_sibling_only_overlap": int(n_sib_only),
         "n_cross_stratum_sibling_overlap": int(n_cross_stratum),
         "overlap_rate_model_id": ov_rate_id,
         "overlap_rate_stratum": ov_rate_stratum,
-        "overlap_rate": ov_rate_global,
+        "overlap_rate_global": ov_rate_global,
+        "overlap_rate": ov_rate,
         "n_nonoverlap_models": int(n_nonoverlap_models),
         "n_nonoverlap_patients": int(n_nonoverlap_patients),
         "n_unresolved_patient_ids": int(n_unresolved_pids),
         "n_independent": int(n_nonoverlap_models),  # backward-compatible alias
         "small_sample_flag": small_sample,
+        "high_leakage_same_drug": high_leak_same_drug,
+        "high_leakage_any_drug_screen": high_leak_any_screen,
         "high_leakage": high_leak,
     }
 
@@ -434,6 +455,7 @@ def run_cohort_overlap_audit(
                         r_ids,
                         model_to_real_patient,
                         high_leakage_threshold=high_leakage_threshold,
+                        is_drug_scope=True,
                     )
                     rows.append(
                         {

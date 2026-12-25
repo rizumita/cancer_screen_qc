@@ -686,3 +686,143 @@ def test_cohort_overlap_p2_regressions() -> None:
     assert int(pc["n_unresolved_patient_ids"]) == 1
     assert int(pc["n_nonoverlap_patients"]) == 0
     assert bool(pc["small_sample_flag"]) is True
+
+
+def test_cohort_overlap_drug_scope_no_false_sibling_inflation() -> None:
+    """P2-1: Multi-drug screen with zero shared PatientID siblings must report 0 sibling-only overlap."""
+    model_df = pd.DataFrame(
+        [
+            {
+                "ModelID": f"ACH-10000{i}",
+                "PatientID": f"PT-UNIQ-{i}",
+                "OncotreeLineage": "Lung",
+                "OncotreePrimaryDisease": "NSCLC",
+                "OncotreeSubtype": "LUAD",
+            }
+            for i in range(6)
+        ]
+    )
+    # Target drug CHIR-99021 tested on 5 distinct patients (0..4)
+    gdsc1_df = pd.DataFrame(
+        [
+            {"ModelID": f"ACH-10000{i}", "drug_name": "CHIR-99021", "auc": 0.5, "dataset": "GDSC1"}
+            for i in range(5)
+        ]
+    )
+    # Reference GDSC2 tests CHIR-99021 on only ACH-100000 (1/5 = 20% same-drug),
+    # while testing OTHER_DRUG on all 5 patients (5/5 = 100% any-drug screen).
+    gdsc2_df = pd.DataFrame(
+        [{"ModelID": "ACH-100000", "drug_name": "CHIR-99021", "auc": 0.5, "dataset": "GDSC2"}]
+        + [
+            {"ModelID": f"ACH-10000{i}", "drug_name": "OTHER_DRUG", "auc": 0.6, "dataset": "GDSC2"}
+            for i in range(5)
+        ]
+    )
+    combined = pd.concat([gdsc1_df, gdsc2_df], ignore_index=True)
+
+    overlap_df, _ = run_cohort_overlap_audit(model_df, gdsc_df=combined)
+    _assert_no_inf(overlap_df)
+
+    row = overlap_df[
+        (overlap_df["scope"] == "drug")
+        & (overlap_df["target_cohort"] == "GDSC1")
+        & (overlap_df["reference_cohort"] == "GDSC2")
+        & (overlap_df["drug"] == "CHIR-99021")
+    ].iloc[0]
+    assert int(row["n_total"]) == 5
+    assert int(row["n_overlap_model_id"]) == 1
+    assert int(row["n_overlap_model_id_global"]) == 5
+    assert int(row["n_sibling_only_stratum"]) == 0
+    assert int(row["n_sibling_only_global"]) == 0
+    assert int(row["n_sibling_only_overlap"]) == 0
+    assert math.isclose(float(row["overlap_rate_stratum"]), 0.2)
+    assert math.isclose(float(row["overlap_rate_global"]), 1.0)
+    assert math.isclose(float(row["overlap_rate"]), 0.2)
+    assert bool(row["high_leakage_same_drug"]) is False
+    assert bool(row["high_leakage"]) is False
+    assert bool(row["high_leakage_any_drug_screen"]) is True
+
+
+def test_outlier_invariant_loader_to_curve_audit(tmp_path: Path) -> None:
+    """P2-2: Outlier values in flat CTRP CSV must not flip auc_scale or lower_limit_scale."""
+    from cancer_screen_qc.loaders import load_ctrp_table
+
+    p_single = tmp_path / "ctrp_single.csv"
+    pd.DataFrame(
+        [
+            {"ccl_name": "L1", "cpd_name": "D1", "auc": 1.7, "lower_limit": 0.5, "ic50_uM": 1.0}
+        ]
+    ).to_csv(p_single, index=False)
+
+    p_outlier = tmp_path / "ctrp_outlier.csv"
+    pd.DataFrame(
+        [
+            {"ccl_name": "L1", "cpd_name": "D1", "auc": 1.7, "lower_limit": 0.5, "ic50_uM": 1.0},
+            {"ccl_name": "L2", "cpd_name": "D1", "auc": 3.0, "lower_limit": 3.0, "ic50_uM": 1.0},
+        ]
+    ).to_csv(p_outlier, index=False)
+
+    df_single = load_ctrp_table(p_single)
+    anom_s, stats_s = run_curve_sanity_audit(ctrp_df=df_single)
+    assert len(anom_s) == 1
+    assert bool(anom_s.iloc[0]["flag_auc_out_of_range"]) is True
+    assert bool(anom_s.iloc[0]["flag_extreme_asymptote"]) is False
+    assert stats_s["datasets"]["CTRPv2"]["scale_normalization"]["auc_scale"] == ["normalized_0_1"]
+
+    df_outlier = load_ctrp_table(p_outlier)
+    anom_o, stats_o = run_curve_sanity_audit(ctrp_df=df_outlier)
+    assert len(anom_o) == 2
+    assert int(anom_o["flag_auc_out_of_range"].sum()) == 2
+    assert int(anom_o["flag_extreme_asymptote"].sum()) == 1
+    l2 = anom_o[anom_o["cell_line_name"] == "L2"].iloc[0]
+    assert math.isclose(float(l2["lower_limit"]), 3.0)
+    assert stats_o["datasets"]["CTRPv2"]["scale_normalization"]["lower_limit_scale"] == [
+        "proportion"
+    ]
+
+
+def test_curve_sanity_bounded_flagged_rate_with_unmeasured_str_fail() -> None:
+    """P2-3: flagged_rate_evaluated and flagged_rate must stay strictly in [0.0, 1.0]."""
+    prism_df = pd.DataFrame(
+        [
+            {
+                "broad_id": "BRD-1",
+                "depmap_id": "ACH-000100",
+                "screen_id": "HTS002",
+                "upper_limit": 1.0,
+                "lower_limit": 0.1,
+                "slope": 1.0,
+                "r2": 0.9,
+                "auc": 0.5,
+                "ic50": 1.0,
+                "name": "drug_a",
+                "passed_str_profiling": False,  # evaluated + flagged
+            },
+            {
+                "broad_id": "BRD-2",
+                "depmap_id": "ACH-000101",
+                "screen_id": "HTS002",
+                "upper_limit": np.nan,
+                "lower_limit": np.nan,
+                "slope": np.nan,
+                "r2": np.nan,
+                "auc": np.nan,
+                "ic50": np.nan,
+                "name": "drug_b",
+                "passed_str_profiling": False,  # missing_measurement + flagged
+            },
+        ]
+    )
+    anom_df, stats = run_curve_sanity_audit(prism_secondary_df=prism_df)
+    assert len(anom_df) == 2
+    ps = stats["datasets"]["PRISM_Secondary"]
+    assert ps["n_total_curves"] == 2
+    assert ps["n_evaluated"] == 1
+    assert ps["n_flagged_curves"] == 2
+    assert ps["n_flagged_evaluated"] == 1
+    assert math.isclose(ps["flagged_rate_evaluated"], 1.0)
+    assert math.isclose(ps["flagged_rate"], 1.0)
+    assert math.isclose(ps["flagged_rate_of_total"], 1.0)
+    assert 0.0 <= stats["flagged_rate"] <= 1.0
+    assert 0.0 <= stats["flagged_rate_evaluated"] <= 1.0
+    assert 0.0 <= stats["flagged_rate_of_total"] <= 1.0

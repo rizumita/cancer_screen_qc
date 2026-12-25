@@ -287,6 +287,9 @@ def _audit_single_dataset(
     n_missing = int((eval_status == "missing_measurement").sum())
     n_insufficient = int((eval_status == "insufficient_parameters").sum())
     n_flagged = int(any_flag.sum())
+    n_flagged_evaluated = int((any_flag & (eval_status == "evaluated")).sum())
+    flagged_rate_evaluated = _safe_rate(n_flagged_evaluated, n_evaluated)
+    flagged_rate_of_total = _safe_rate(n_flagged, n_total)
 
     flag_counts = {
         "inverted_slope": int(flag_inverted.sum()),
@@ -338,11 +341,13 @@ def _audit_single_dataset(
     ds_stats: dict[str, Any] = {
         "n_total_curves": n_total,
         "n_evaluated": n_evaluated,
+        "n_flagged_evaluated": n_flagged_evaluated,
         "n_missing_measurement": n_missing,
         "n_insufficient_parameters": n_insufficient,
         "n_flagged_curves": n_flagged,
-        "flagged_rate": _safe_rate(n_flagged, n_evaluated),
-        "flagged_rate_of_total": _safe_rate(n_flagged, n_total),
+        "flagged_rate": flagged_rate_evaluated,
+        "flagged_rate_evaluated": flagged_rate_evaluated,
+        "flagged_rate_of_total": flagged_rate_of_total,
         "n_valid_auc": int(auc.notna().sum()),
         "n_auc_range_skipped_unnormalized": n_auc_skipped_unnorm,
         "n_finite_ic50": int(ic50.notna().sum()),
@@ -508,9 +513,12 @@ def run_curve_sanity_audit(
 
     total_curves = int(sum(d["n_total_curves"] for d in dataset_stats.values()))
     total_evaluated = int(sum(d["n_evaluated"] for d in dataset_stats.values()))
+    total_flagged_evaluated = int(sum(d["n_flagged_evaluated"] for d in dataset_stats.values()))
     total_missing = int(sum(d["n_missing_measurement"] for d in dataset_stats.values()))
     total_insufficient = int(sum(d["n_insufficient_parameters"] for d in dataset_stats.values()))
     total_flagged = int(sum(d["n_flagged_curves"] for d in dataset_stats.values()))
+    total_flagged_rate_evaluated = _safe_rate(total_flagged_evaluated, total_evaluated)
+    total_flagged_rate_of_total = _safe_rate(total_flagged, total_curves)
     total_auc_skipped_unnorm = int(
         sum(d["n_auc_range_skipped_unnormalized"] for d in dataset_stats.values())
     )
@@ -705,11 +713,13 @@ def run_curve_sanity_audit(
     stats: dict[str, Any] = {
         "n_total_curves": total_curves,
         "n_evaluated": total_evaluated,
+        "n_flagged_evaluated": total_flagged_evaluated,
         "n_missing_measurement": total_missing,
         "n_insufficient_parameters": total_insufficient,
         "n_flagged_curves": total_flagged,
-        "flagged_rate": _safe_rate(total_flagged, total_evaluated),
-        "flagged_rate_of_total": _safe_rate(total_flagged, total_curves),
+        "flagged_rate": total_flagged_rate_evaluated,
+        "flagged_rate_evaluated": total_flagged_rate_evaluated,
+        "flagged_rate_of_total": total_flagged_rate_of_total,
         "n_inverted_slope": int(total_flag_counts["inverted_slope"]),
         "n_inverted_curves": int(total_flag_counts["inverted_slope"]),
         "n_negative_slope": int(total_flag_counts["negative_slope"]),

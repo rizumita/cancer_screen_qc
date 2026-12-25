@@ -147,18 +147,16 @@ def _split_fusion_name(name: str) -> tuple[str, str, str]:
     return left_u, right_u, f"{left_u}::{right_u}"
 
 
-def _normalize_lower_limit(raw_series: pd.Series) -> tuple[pd.Series, pd.Series, str]:
-    """Normalize asymptote `lower_limit` / `E_inf` to proportion scale `[0, 1]`.
+def _normalize_lower_limit(
+    raw_series: pd.Series, *, is_percent: bool
+) -> tuple[pd.Series, pd.Series, str]:
+    """Normalize asymptote `lower_limit` / `E_inf` using explicit schema/format scale.
 
     Returns `(normalized_series, raw_series_numeric, scale_label)`.
+    Never infers percentage scale from data outliers (`nanmax`).
     """
     raw_num = pd.to_numeric(raw_series, errors="coerce")
-    vals = raw_num.to_numpy(dtype=np.float64, na_value=np.nan)
-    finite = vals[np.isfinite(vals)]
-    if finite.size == 0:
-        return raw_num, raw_num, "unknown"
-    max_val = float(np.nanmax(finite))
-    if max_val > 2.0 and max_val <= 105.0:
+    if is_percent:
         return raw_num / 100.0, raw_num, "percent_to_proportion"
     return raw_num, raw_num, "proportion"
 
@@ -611,7 +609,8 @@ def _load_ctrp_rds(path: Path) -> pd.DataFrame:
     if "HS" in joined.columns:
         out["hill_slope"] = pd.to_numeric(joined["HS"], errors="coerce").to_numpy(dtype=np.float64)
     if "E_inf" in joined.columns:
-        norm_ll, raw_ll, ll_scale = _normalize_lower_limit(joined["E_inf"])
+        # ORCESTRA CTRPv2 PharmacoSet stores E_inf on percentage scale (0..100).
+        norm_ll, raw_ll, ll_scale = _normalize_lower_limit(joined["E_inf"], is_percent=True)
         out["lower_limit_raw"] = raw_ll.to_numpy(dtype=np.float64)
         out["lower_limit"] = norm_ll.to_numpy(dtype=np.float64)
         out["lower_limit_scale"] = ll_scale
@@ -687,14 +686,19 @@ def _load_ctrp_flat(curves_path: Path, meta_dir: Path | None = None) -> pd.DataF
     _, ec50_s = _pick("apparent_ec50_umol", "ec50_um", "ec50")
     _, tissue_s = _pick("ccle_primary_site", "tissueid", "source_tissue")
     _, disease_s = _pick("ccle_primary_hist", "source_disease")
-    _, lower_s = _pick("e_inf", "lower_limit")
+    lower_key, lower_s = _pick(
+        "e_inf_pct",
+        "e_inf_percent",
+        "lower_limit",
+        "apparent_lower_limit",
+        "e_inf",
+    )
 
+    is_ctd2_curves = curves_path.name.lower() == "v20.data.curves_post_qc.txt"
     if auc_s is not None:
         auc_raw = pd.to_numeric(auc_s, errors="coerce")
         auc = auc_raw
-        fin_auc = auc_raw.to_numpy(dtype=np.float64, na_value=np.nan)
-        fin_auc = fin_auc[np.isfinite(fin_auc)]
-        if auc_key == "area_under_curve" or (fin_auc.size > 0 and float(np.nanmax(fin_auc)) > 2.5):
+        if is_ctd2_curves or auc_key == "area_under_curve":
             auc_scale = "raw_ctd2_unnormalized"
         else:
             auc_scale = "normalized_0_1"
@@ -734,7 +738,8 @@ def _load_ctrp_flat(curves_path: Path, meta_dir: Path | None = None) -> pd.DataF
     if sample_type_s is not None:
         out["source_sample_type"] = sample_type_s
     if lower_s is not None:
-        norm_ll, raw_ll, ll_scale = _normalize_lower_limit(lower_s)
+        is_pct = lower_key in {"e_inf_pct", "e_inf_percent"}
+        norm_ll, raw_ll, ll_scale = _normalize_lower_limit(lower_s, is_percent=is_pct)
         out["lower_limit_raw"] = raw_ll
         out["lower_limit"] = norm_ll
         out["lower_limit_scale"] = ll_scale

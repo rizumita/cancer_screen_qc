@@ -12,7 +12,7 @@
 1. **融合遺伝子 × 組織型ラベル不一致の自動検出**
    - DepMap Public 24Q4 の `ACH-001275`（`OSA 1777` / `CVCL_ZV94`）は `Osteosarcoma` と登録されているが、同データの `OmicsFusionFiltered.csv` に滑膜肉腫特有の `SS18::SSX2`（`FFPM = 8.7436`）が存在し、CRISPR 依存性でも滑膜肉腫型を示す（Cellosaurus 上の `SYO-1` 混入報告と一致）。
 2. **逆転 4PL 用量反応曲線による IC50 誤推定の防止**
-   - PRISM Secondary 19Q4 の 4PL フィッティングパラメータに **2,993 件の逆転カーブ（`slope <= 0`）**が含まれており、そのまま有限 `ic50` を採用すると `METHOTREXATE` 等の臨床到達比（`unbound Cmax / IC50`）が `1.92x` → `56.5x` へ過大評価される。
+   - PRISM Secondary 19Q4 の 4PL フィッティングパラメータには `slope <= 0`（`192,155` 件）のうち有限 `ic50` を持つ曲線が `3,049` 件、さらに **`passed_str_profiling == True` を満たすものが 2,993 件**（うち `ic50 > 0` が `2,981` 件、`ic50 == 0` が `12` 件）含まれており、そのまま有限 `ic50` を採用すると `METHOTREXATE` 等の臨床到達比（`unbound Cmax / IC50`）が `1.92x` → `56.5x` へ過大評価される。
 3. **「独立検証」と誤認される細胞株重複（データリーク）の定量化**
    - PRISM Primary と Secondary のように同一 ID 体系で高重複率（例: Ewing 肉腫で `5/5 = 100%`）となる組み合わせを事前に定量検出する必要がある。
 
@@ -26,7 +26,7 @@
   - Cellosaurus の `RRID` と照合し、既知誤同定株との一致をマーク。
 
 ### M-B. Cross-Dataset Annotation & Duplicate Audit（データセット間ドリフト・重複）
-- **入力**: DepMap `Model.csv` × Sanger Cell Model Passports（GDSC）× CTRP `v20.meta.per_cell_line.txt`
+- **入力**: DepMap `Model.csv` × GDSC（`fitted_dose_response`）× CTRP（`.rds` / CTD² `v20.meta.per_cell_line.txt`）（※ Sanger Cell Model Passports 専用ローダーは `v0.2` 予定）
 - **内容**:
   - `SangerModelID` / `RRID` / 正規化細胞株名で横断紐付け。
   - 同一モデルで組織型・原発/転移ラベルが食い違うケースを検出。
@@ -73,11 +73,14 @@ cancer_screen_qc/
 uv run cancer-screen-qc audit \
   --depmap-model data/Model.csv \
   --depmap-fusions data/OmicsFusionFiltered.csv \
+  --prism-primary data/Repurposing_Public_24Q2_Extended_Primary_Data_Matrix.csv \
   --prism-secondary data/secondary-screen-dose-response-curve-parameters.csv \
-  --gdsc data/GDSC2_fitted_dose_response.xlsx \
-  --ctrp-dir data/CTRPv2/ \
+  --gdsc data/GDSC2_fitted_dose_response_27Oct23.xlsx \
+  --gdsc data/GDSC1_fitted_dose_response_27Oct23.xlsx \
+  --ctrp data/CTRPv2.rds \
   --out results/
 ```
+（`--gdsc` は複数回指定可能、`--ctrp-dir` は `--ctrp` のエイリアスとして利用可能）
 
 ### 主な出力
 - `qc_lineage_fusion_alerts.csv`
@@ -92,7 +95,7 @@ uv run cancer-screen-qc audit \
 
 | マイルストーン | 内容 | 完了条件 |
 | :--- | :--- | :--- |
-| **M1: 基盤構築 + Curve Sanity Audit** | `pyproject.toml`, `MIT LICENSE`, `pytest`, GitHub Actions + M-C（PRISM Secondary の `slope <= 0` 逆転カーブ等の汎用検出） | 実データで 2,993 件相当の逆転カーブを自動再現・テスト全通過 |
+| **M1: 基盤構築 + Curve Sanity Audit** | `pyproject.toml`, `MIT LICENSE`, `pytest`, GitHub Actions + M-C（PRISM Secondary の `slope <= 0` 逆転カーブ等の汎用検出） | 実データで 2,993 件（`slope <= 0` & 有限 `ic50` & `passed_str_profiling == True`；うち `ic50 > 0` は 2,981 件）を自動再現・テスト全通過 |
 | **M2: Lineage & Fusion Concordance Audit** | M-A（`canonical_fusions.yaml` 整備＋肉腫から全がん種へ拡張＋Cellosaurus 既知誤同定照合） | `ACH-001275` (`OSA 1777`) 等の既知不一致を全がん種スキャンで自動検出 |
 | **M3: Cross-Dataset Drift & Overlap Audit** | M-B / M-D（DepMap × GDSC × CTRP 横断照合・実効 `auc` 非欠損ベースの重複監査） | `sarcoma_drug_discovery` Phase 3A のデータを使って実地検証完了 |
 | **M4: 公開ベンチマーク & コミュニティ貢献** | 全がん種 QC ベンチマークレポート作成・DepMap / GDSC フォーラムへ体系的な QC フィードバック | 公開 GitHub リリース（`v0.1`）＋ 他パイプラインから CLI 連携可能 |
