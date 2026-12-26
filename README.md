@@ -71,6 +71,10 @@ No public datasets or analysis outputs are bundled with this repository (`data/`
 - **CTRP v2** (`CTRPv2.rds` PharmacoSet via ORCESTRA, or CTD² `v20.data.curves_post_qc.txt`): Broad Institute CTD² / BHK Lab ORCESTRA
 - **Cellosaurus**: SIB Swiss Institute of Bioinformatics
 
+## Manuscript Draft
+
+- Application Note working draft: [docs/manuscript/cancer_screen_qc_application_note.md](docs/manuscript/cancer_screen_qc_application_note.md) (citation metadata in [CITATION.cff](CITATION.cff) / [.zenodo.json](.zenodo.json)).
+
 ## Disclaimer
 
 **Research Use Only.** This software is intended strictly for quality auditing and reproducibility analysis of public preclinical research datasets. It is **not** intended for clinical diagnosis, treatment selection, or medical decision-making.
