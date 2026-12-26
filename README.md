@@ -34,8 +34,9 @@ uv run cancer-screen-qc audit \
 
 Notes:
 - `--gdsc` is repeatable; when `--gdsc-label` is omitted, `GDSC1`/`GDSC2` is auto-detected from the `DATASET` column.
-- `--ctrp-dir` is accepted as an alias for `--ctrp`.
+- `--ctrp` accepts `CTRPv2.rds`, `.txt`/`.csv`, or a CTD² directory (`--ctrp-dir` is also accepted as a compatibility alias).
 - `--target-drugs` is repeatable and splits on `;` (preserving commas inside compound names such as `1S,3R-RSL-3`).
+- Dedicated Sanger Cell Model Passports input loading is planned for `v0.2`.
 - All inputs are optional; supply any subset of datasets to run the corresponding QC modules.
 
 Outputs written to `--out`:
@@ -46,6 +47,14 @@ Outputs written to `--out`:
 - `qc_report.md`
 - `qc_summary.json` (strict RFC 8259 JSON with SHA-256 provenance)
 - `forum_drafts/*.md` (optional, when `--emit-forum-drafts` is set)
+
+## Documentation & Community Reports
+
+- [Project Plan (`docs/project_plan.md`)](docs/project_plan.md) — design, `v0.1.0` scope, exact audit definitions, and `v0.2` roadmap
+- [Public Release Checklist (`docs/release_checklist.md`)](docs/release_checklist.md) — license, data-redistribution boundaries, CI/wheel checks, disclosure etiquette, and manual publish steps
+- Community report drafts (for manual human review before posting):
+  - [DepMap Lineage–Fusion Concordance Report](docs/community_reports/depmap_lineage_fusion_report.md) (`ACH-001275`, `ACH-002047`, and 3 `EML4::ALK` context notes)
+  - [PRISM / CTRPv2 / GDSC Dose-Response QC Report](docs/community_reports/prism_dose_response_qc_report.md) (`2,993` STR-passed negative-slope finite `IC50`s in PRISM Secondary, CTRPv2 `not_available` STR handling, and GDSC1/GDSC2 out-of-range `IC50`s)
 
 ## Development
 
