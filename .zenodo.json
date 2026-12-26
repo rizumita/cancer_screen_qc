@@ -1,0 +1,21 @@
+{
+  "title": "cancer-screen-qc (v0.1.1): Pan-Cancer Quality-Control Audit CLI for DepMap, PRISM, GDSC, and CTRP Datasets",
+  "upload_type": "software",
+  "description": "Open-source CLI auditing lineage-fusion discordances, cross-dataset annotation drift, same-patient sibling overlap leakage, and inverted/out-of-range dose-response curves across DepMap, PRISM, CTRP v2, and GDSC1/GDSC2. Includes community report drafts and release checklist. Research Use Only.",
+  "creators": [
+    {
+      "name": "Izumita, Ryoichi"
+    }
+  ],
+  "license": "mit",
+  "keywords": [
+    "depmap",
+    "prism",
+    "ctrp",
+    "gdsc",
+    "quality-control",
+    "cancer-cell-lines",
+    "reproducibility"
+  ],
+  "access_right": "open"
+}

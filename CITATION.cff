@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+title: "cancer-screen-qc: Pan-Cancer Quality-Control Audit CLI for DepMap, PRISM, GDSC, and CTRP Datasets"
+message: "If you use this software in academic research, please cite it using the metadata below."
+type: software
+authors:
+  - family-names: Izumita
+    given-names: Ryoichi
+version: "0.1.1"
+date-released: "2026-12-26"
+license: MIT
+repository-code: "https://github.com/rizumita/cancer_screen_qc"
+url: "https://github.com/rizumita/cancer_screen_qc"
+keywords:
+  - DepMap
+  - PRISM
+  - CTRP
+  - GDSC
+  - quality control
+  - cancer cell lines
+  - dose-response
+  - reproducibility
+abstract: >-
+  Open-source command-line quality-control audit suite for public cancer cell-line and
+  pharmacogenomic screening datasets (DepMap, PRISM Secondary, CTRP v2, GDSC1/GDSC2).
+  Flags lineage-fusion discordances, cross-dataset annotation drift, same-patient
+  sibling overlap leakage, and inverted or out-of-range dose-response curves.
+  Research Use Only.
